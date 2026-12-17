@@ -375,6 +375,7 @@ function EventProgramModule() {
 }
 
 function PasswordResetsPanel() {
+  const { t } = useLocale();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
@@ -386,7 +387,7 @@ function PasswordResetsPanel() {
       const { data } = await api.get('/admin/password-resets');
       setRequests(data.requests || []);
     } catch (e) {
-      toast.error(e.response?.data?.message || 'Failed to load password reset requests');
+      toast.error(e.response?.data?.message || t('passwordReset.requestFailed'));
     } finally {
       setLoading(false);
     }
@@ -395,29 +396,29 @@ function PasswordResetsPanel() {
   useEffect(() => { load(); }, []);
 
   const resolve = async (id) => {
-    if (!window.confirm('Generate a temporary password for this member?')) return;
+    if (!window.confirm(t('passwordReset.confirmResolve'))) return;
     setBusyId(id);
     try {
       const { data } = await api.post(`/admin/password-resets/${id}/resolve`);
       setResolved(data);
-      toast.success('Temporary password generated');
+      toast.success(t('passwordReset.resolvedMsg'));
       await load();
     } catch (e) {
-      toast.error(e.response?.data?.message || 'Failed to resolve request');
+      toast.error(e.response?.data?.message || t('passwordReset.requestFailed'));
     } finally {
       setBusyId('');
     }
   };
 
   const reject = async (id) => {
-    if (!window.confirm('Reject this password reset request?')) return;
+    if (!window.confirm(t('passwordReset.confirmReject'))) return;
     setBusyId(id);
     try {
       await api.post(`/admin/password-resets/${id}/reject`);
-      toast.success('Request rejected');
+      toast.success(t('passwordReset.rejected'));
       await load();
     } catch (e) {
-      toast.error(e.response?.data?.message || 'Failed to reject request');
+      toast.error(e.response?.data?.message || t('passwordReset.requestFailed'));
     } finally {
       setBusyId('');
     }
@@ -427,9 +428,9 @@ function PasswordResetsPanel() {
     if (!resolved?.temporaryPassword) return;
     try {
       await navigator.clipboard.writeText(resolved.temporaryPassword);
-      toast.success('Temporary password copied');
+      toast.success(t('passwordReset.updated'));
     } catch {
-      toast.error('Could not copy');
+      toast.error(t('passwordReset.updateFailed'));
     }
   };
 
@@ -448,24 +449,24 @@ function PasswordResetsPanel() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-slate-600">Review password reset requests and issue a temporary password. The temporary password is shown only once.</p>
-        <button type="button" onClick={load} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">Refresh</button>
+        <p className="text-sm text-slate-600">{t('passwordReset.adminPanelTitle')}</p>
+        <button type="button" onClick={load} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">{t('passwordReset.refresh')}</button>
       </div>
 
       {resolved?.temporaryPassword && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-sm font-bold text-amber-900">Temporary password (shown once)</p>
+              <p className="text-sm font-bold text-amber-900">{t('passwordReset.tempPasswordOnce')}</p>
               <p className="mt-1 text-xs text-amber-800">
                 {resolved.member?.fullName} {resolved.member?.membershipId ? `(${resolved.member.membershipId})` : ''} — {resolved.member?.phoneNumber}
               </p>
               <p className="mt-3 rounded-lg bg-white px-3 py-2 font-mono text-lg font-bold tracking-wide text-emerald-900">{resolved.temporaryPassword}</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={copyTemp} className="rounded-lg bg-emerald-900 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800">Copy</button>
-              <a href={waLink()} target="_blank" rel="noreferrer" className="rounded-lg bg-green-600 px-3 py-2 text-xs font-bold text-white hover:bg-green-700">WhatsApp</a>
-              <button type="button" onClick={() => setResolved(null)} className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100">Dismiss</button>
+              <button type="button" onClick={copyTemp} className="rounded-lg bg-emerald-900 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800">{t('passwordReset.copy')}</button>
+              <a href={waLink()} target="_blank" rel="noreferrer" className="rounded-lg bg-green-600 px-3 py-2 text-xs font-bold text-white hover:bg-green-700">{t('passwordReset.whatsapp')}</a>
+              <button type="button" onClick={() => setResolved(null)} className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100">{t('passwordReset.dismiss')}</button>
             </div>
           </div>
         </div>
@@ -474,18 +475,18 @@ function PasswordResetsPanel() {
       {loading ? (
         <Spinner />
       ) : requests.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">No password reset requests.</div>
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">{t('passwordReset.noRequests')}</div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-slate-200">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-4 py-3">Member</th>
-                <th className="px-4 py-3">Membership ID</th>
-                <th className="px-4 py-3">Phone</th>
-                <th className="px-4 py-3">Requested</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Action</th>
+                <th className="px-4 py-3">{t('passwordReset.member')}</th>
+                <th className="px-4 py-3">{t('passwordReset.membershipId')}</th>
+                <th className="px-4 py-3">{t('passwordReset.phone')}</th>
+                <th className="px-4 py-3">{t('passwordReset.requested')}</th>
+                <th className="px-4 py-3">{t('passwordReset.status')}</th>
+                <th className="px-4 py-3">{t('passwordReset.action')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
@@ -501,9 +502,9 @@ function PasswordResetsPanel() {
                       r.status === 'RESOLVED' ? 'bg-emerald-100 text-emerald-800' :
                       'bg-slate-100 text-slate-600'
                     }`}>
-                      {r.status}
+                      {r.status === 'PENDING' ? t('passwordReset.pending') : r.status === 'RESOLVED' ? t('passwordReset.resolved') : t('passwordReset.rejectedStatus')}
                     </span>
-                    {r.resolvedBy ? <div className="mt-1 text-[11px] text-slate-400">by {r.resolvedBy}</div> : null}
+                    {r.resolvedBy ? <div className="mt-1 text-[11px] text-slate-400">{r.resolvedBy}</div> : null}
                   </td>
                   <td className="px-4 py-3">
                     {r.status === 'PENDING' ? (
@@ -514,7 +515,7 @@ function PasswordResetsPanel() {
                           onClick={() => resolve(r._id)}
                           className="rounded-lg bg-emerald-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                         >
-                          {busyId === r._id ? '...' : 'Generate Temp Password'}
+                          {busyId === r._id ? '...' : t('passwordReset.generateTemp')}
                         </button>
                         <button
                           type="button"
@@ -522,7 +523,7 @@ function PasswordResetsPanel() {
                           onClick={() => reject(r._id)}
                           className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
                         >
-                          Reject
+                          {t('passwordReset.reject')}
                         </button>
                       </div>
                     ) : (

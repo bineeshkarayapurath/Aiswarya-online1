@@ -1,8 +1,9 @@
+const jwt = require('jsonwebtoken');
 const config = require('../config/constants');
 const User = require('../models/User');
 const PasswordResetRequest = require('../models/PasswordResetRequest');
 const { signToken } = require('../middleware/auth');
-const { syncDesignationRole } = require('../services/roleService');
+const { syncDesignationRole, isCoreAdmin } = require('../services/roleService');
 
 // Normalise a phone number so "9999999999", "919999999999", "+91 99999 99999"
 // all match the same value (Indian mobile = 10 digits). The phone number is the
@@ -380,30 +381,54 @@ exports.adminLogin = async (req, res) => {
   }
 };
 
-// Public "forgot password" intake. It never reveals whether a phone number is
-// registered, whether a membership ID matched, or whether a request already
-// exists. Every eligible path returns the same generic success message.
+function signPasswordResetToken(user) {
+  return jwt.sign(
+    { id: user._id, purpose: 'password_reset' },
+    config.JWT_SECRET,
+    { expiresIn: '10m' }
+  );
+}
+
+// Public forgot-password intake with role-based behavior.
+// - Core admins (ADMIN_MEMBER_IDS / President / Secretary / SUPER_ADMIN): may
+//   reset directly after phone + membership ID verification (no login/approval).
+// - All other members: create a PENDING request for admin approval; no direct reset.
+// Anti-enumeration: unknown/mismatched details return a generic response.
 exports.forgotPassword = async (req, res) => {
   const generic = {
+    ok: true,
+    directReset: false,
     message:
-      'If the account details match a registered member, a password reset request has been submitted to the club office.',
+      'If the account details match a registered member, a password reset request has been submitted to the club office for admin approval.',
   };
   try {
     const phone = canonicalPhone(req.body.phoneNumber || req.body.identifier);
     const membershipId = String(req.body.membershipId || '').trim().toUpperCase();
 
-    // Invalid input still gets the generic response to avoid enumeration.
-    if (!phone || phone.length !== 10) return res.json(generic);
+    // Both fields are required for this flow.
+    if (!phone || phone.length !== 10 || !membershipId) {
+      return res.status(400).json({ message: 'Phone number and membership ID are required' });
+    }
 
-    const query = { phoneNumber: phone };
-    if (membershipId) query.membershipId = membershipId;
+    const user = await User.findOne({ phoneNumber: phone, membershipId }).select(
+      '_id fullName membershipId phoneNumber status role designation'
+    );
 
-    const user = await User.findOne(query).select('_id fullName membershipId phoneNumber status');
+    // No match: generic non-enumerating response.
     if (!user) return res.json(generic);
-
-    // Do not create requests for accounts that cannot meaningfully use them.
     if (user.status === config.STATUS.REJECTED) return res.json(generic);
 
+    // Core admin: allow direct reset (verified server-side).
+    if (isCoreAdmin(user)) {
+      return res.json({
+        ok: true,
+        directReset: true,
+        message: 'Account verified. You may set a new password now.',
+        resetToken: signPasswordResetToken(user),
+      });
+    }
+
+    // Regular member / non-core-admin: admin-approval flow only.
     const existing = await PasswordResetRequest.findOne({ user: user._id, status: 'PENDING' }).select('_id');
     if (!existing) {
       await PasswordResetRequest.create({
@@ -416,10 +441,60 @@ exports.forgotPassword = async (req, res) => {
       });
     }
 
-    return res.json(generic);
+    return res.json({
+      ok: true,
+      directReset: false,
+      message:
+        'Your password reset request has been sent to the club admin. You can reset your password after admin approval.',
+    });
   } catch (err) {
-    // Keep the response non-enumerating even on unexpected errors.
     return res.json(generic);
+  }
+};
+
+// Direct password reset for verified core admins only. Requires the short-lived
+// reset token issued by forgotPassword after phone+membershipId verification.
+exports.resetPasswordDirect = async (req, res) => {
+  try {
+    const { resetToken, newPassword, confirmPassword } = req.body;
+    if (!resetToken || !newPassword) {
+      return res.status(400).json({ message: 'resetToken and newPassword are required' });
+    }
+    if (confirmPassword != null && String(confirmPassword) !== String(newPassword)) {
+      return res.status(400).json({ message: 'Passwords do not match' });
+    }
+
+    const problem = validatePassword(newPassword);
+    if (problem) return res.status(400).json({ message: problem });
+
+    let payload;
+    try {
+      payload = jwt.verify(String(resetToken), config.JWT_SECRET);
+    } catch {
+      return res.status(400).json({ message: 'Reset link is invalid or expired. Please try again.' });
+    }
+    if (!payload || payload.purpose !== 'password_reset' || !payload.id) {
+      return res.status(400).json({ message: 'Reset link is invalid or expired. Please try again.' });
+    }
+
+    const user = await User.findById(payload.id).select('+password');
+    if (!user) return res.status(400).json({ message: 'Account not found' });
+    if (user.status === config.STATUS.REJECTED) {
+      return res.status(403).json({ message: 'This account is not allowed to reset password' });
+    }
+
+    // Enforce core-admin rule again server-side (never trust token alone).
+    if (!isCoreAdmin(user)) {
+      return res.status(403).json({ message: 'Direct password reset is only available for core admins' });
+    }
+
+    user.password = String(newPassword);
+    user.mustChangePassword = false;
+    await user.save();
+
+    return res.json({ message: 'Password reset successful. Please sign in with your new password.' });
+  } catch (err) {
+    return res.status(500).json({ message: err.message || 'Could not reset password' });
   }
 };
 

@@ -97,10 +97,34 @@ function effectiveRole(user) {
   return designationGrantsAdmin(user) ? config.ROLES.ADMIN : config.ROLES.MEMBER;
 }
 
+function canonicalPhone(v) {
+  let digits = String(v || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return digits;
+}
+
+const SUPER_ADMIN_PHONES = new Set((config.SUPER_ADMIN_PHONES || []).map(canonicalPhone).filter(Boolean));
+
+// Core admins eligible for direct self-service password reset (no admin approval).
+// Strictly: allowlisted ADMIN_MEMBER_IDS (ALC-001/002/003) OR President/Secretary
+// designation OR configured SUPER_ADMIN_PHONES. SUPER_ADMIN role is also core.
+// Checked server-side only.
+function isCoreAdmin(user) {
+  if (!user) return false;
+  if (user.role === config.ROLES.SUPER_ADMIN) return true;
+  const id = String(user.membershipId || '').trim().toUpperCase();
+  if (id && ADMIN_MEMBER_IDS.has(id)) return true;
+  if (staticDesignationGrantsAdmin(String(user.designation || '').trim())) return true;
+  const phone = canonicalPhone(user.phoneNumber);
+  return Boolean(phone) && SUPER_ADMIN_PHONES.has(phone);
+}
+
 module.exports = {
   designationGrantsAdmin,
   staticDesignationGrantsAdmin,
   memberIdGrantsAdmin,
+  isCoreAdmin,
   effectiveRole,
   syncDesignationRole,
   resyncDesignationRoles,

@@ -9,6 +9,7 @@ const {
   setPasswordRules,
   adminLoginRules,
   forgotPasswordRules,
+  resetPasswordDirectRules,
   changePasswordRules,
 } = require('../middleware/validate');
 const auth = require('../controllers/authController');
@@ -82,6 +83,8 @@ router.post('/auth/set-password', authLimiter, setPasswordRules, auth.setPasswor
 // Public forgot-password intake (non-enumerating). Creates a reset request for
 // admin review; does not issue tokens or change passwords.
 router.post('/auth/forgot-password', forgotPasswordLimiter, forgotPasswordRules, auth.forgotPassword);
+// Direct self-reset for verified core admins only (token issued by forgot-password).
+router.post('/auth/reset-password-direct', authLimiter, resetPasswordDirectRules, auth.resetPasswordDirect);
 // Authenticated password change (used when mustChangePassword is true).
 router.post('/auth/change-password', requireAuth, changePasswordRules, auth.changePassword);
 router.get('/auth/me', requireAuth, auth.getMe);

@@ -114,11 +114,31 @@ const forgotPasswordRules = validate([
     .isString()
     .trim(),
   body('membershipId')
-    .optional({ nullable: true })
+    .exists({ checkFalsy: true })
+    .withMessage('Membership ID is required')
     .isString()
     .trim()
     .isLength({ max: 40 })
     .withMessage('Membership ID is too long'),
+]);
+
+const resetPasswordDirectRules = validate([
+  body('resetToken')
+    .exists({ checkFalsy: true })
+    .withMessage('Reset token is required')
+    .isString(),
+  body('newPassword')
+    .exists({ checkFalsy: true })
+    .withMessage('New password is required')
+    .isString()
+    .isLength({ min: config.PASSWORD.minLength })
+    .withMessage(`Password must be at least ${config.PASSWORD.minLength} characters`)
+    .isLength({ max: config.PASSWORD.maxLength })
+    .withMessage(`Password must be at most ${config.PASSWORD.maxLength} characters`),
+  body('confirmPassword')
+    .optional({ nullable: true })
+    .custom((value, { req }) => value == null || String(value) === String(req.body.newPassword))
+    .withMessage('Passwords do not match'),
 ]);
 
 const changePasswordRules = validate([
@@ -148,5 +168,6 @@ module.exports = {
   setPasswordRules,
   adminLoginRules,
   forgotPasswordRules,
+  resetPasswordDirectRules,
   changePasswordRules,
 };

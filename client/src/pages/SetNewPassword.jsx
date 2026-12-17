@@ -27,7 +27,7 @@ export default function SetNewPassword() {
     const problem = validatePassword(newPassword);
     if (problem) return toast.error(problem);
     if (newPassword !== confirmPassword) return toast.error(t('passwordReset.mismatch'));
-    if (currentPassword === newPassword) return toast.error('New password must be different from the current password');
+    if (currentPassword === newPassword) return toast.error(t('passwordReset.mustDiffer'));
 
     setSaving(true);
     try {
@@ -43,7 +43,7 @@ export default function SetNewPassword() {
       const nextUser = data.user || user;
       navigate(isAuthorityUser(nextUser) ? dashboardPath(nextUser) : '/member/dashboard', { replace: true });
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Could not update password');
+      toast.error(err.response?.data?.message || t('passwordReset.updateFailed'));
     } finally {
       setSaving(false);
     }
@@ -60,7 +60,7 @@ export default function SetNewPassword() {
           <p className="mt-1 text-sm text-slate-500">
             {user.mustChangePassword
               ? t('passwordReset.setNewSubtitle')
-              : 'Update your account password.'}
+              : t('passwordReset.updatePasswordSubtitle')}
           </p>
         </div>
 
@@ -91,7 +91,7 @@ export default function SetNewPassword() {
                   />
                 ))}
               </div>
-              <p className="text-[11px] text-slate-400">Strength: {STRENGTH_LABELS[score]}</p>
+              <p className="text-[11px] text-slate-400">{t('passwordReset.strength')}: {STRENGTH_LABELS[score]}</p>
             </div>
           )}
           <PasswordInput
