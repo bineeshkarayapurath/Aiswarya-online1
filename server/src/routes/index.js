@@ -2,12 +2,14 @@
 const upload = require('../middleware/upload');
 const { galleryUpload } = upload;
 const { requireAuth, optionalAuth, requireSuperAdmin, requireMember, requireDesignations, requireOfficerOrAdmin } = require('../middleware/auth');
-const { authLimiter, signupLimiter, aiLimiter } = require('../middleware/rateLimit');
+const { authLimiter, signupLimiter, aiLimiter, forgotPasswordLimiter } = require('../middleware/rateLimit');
 const {
   registerRules,
   loginRules,
   setPasswordRules,
   adminLoginRules,
+  forgotPasswordRules,
+  changePasswordRules,
 } = require('../middleware/validate');
 const auth = require('../controllers/authController');
 const bookAssistant = require('../controllers/bookAssistantController');
@@ -77,6 +79,11 @@ router.post('/auth/login', authLimiter, loginRules, auth.login);
 // First-login password setup for accounts that predate the password field.
 // Only ever sets a FIRST password; it can never overwrite an existing one.
 router.post('/auth/set-password', authLimiter, setPasswordRules, auth.setPassword);
+// Public forgot-password intake (non-enumerating). Creates a reset request for
+// admin review; does not issue tokens or change passwords.
+router.post('/auth/forgot-password', forgotPasswordLimiter, forgotPasswordRules, auth.forgotPassword);
+// Authenticated password change (used when mustChangePassword is true).
+router.post('/auth/change-password', requireAuth, changePasswordRules, auth.changePassword);
 router.get('/auth/me', requireAuth, auth.getMe);
 
 // Authority zone â€” same phone + password credential, gated on the account
@@ -132,6 +139,27 @@ router.delete(
   requireAuth,
   requireOfficerOrAdmin(EXEC_OFFICERS),
   admin.deleteUser
+);
+
+// Password reset requests (admin-assisted). Officers review, then issue a
+// one-time temporary password that forces a change on next login.
+router.get(
+  '/admin/password-resets',
+  requireAuth,
+  requireOfficerOrAdmin(EXEC_OFFICERS),
+  admin.listPasswordResets
+);
+router.post(
+  '/admin/password-resets/:id/resolve',
+  requireAuth,
+  requireOfficerOrAdmin(EXEC_OFFICERS),
+  admin.resolvePasswordReset
+);
+router.post(
+  '/admin/password-resets/:id/reject',
+  requireAuth,
+  requireOfficerOrAdmin(EXEC_OFFICERS),
+  admin.rejectPasswordReset
 );
 router.put(
   '/admin/users/:id',

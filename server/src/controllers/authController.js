@@ -1,5 +1,6 @@
 const config = require('../config/constants');
 const User = require('../models/User');
+const PasswordResetRequest = require('../models/PasswordResetRequest');
 const { signToken } = require('../middleware/auth');
 const { syncDesignationRole } = require('../services/roleService');
 
@@ -376,6 +377,99 @@ exports.adminLogin = async (req, res) => {
     return res.json({ token: signToken(user), user: publicUser(user) });
   } catch (err) {
     return res.status(500).json({ message: err.message || 'Login failed' });
+  }
+};
+
+// Public "forgot password" intake. It never reveals whether a phone number is
+// registered, whether a membership ID matched, or whether a request already
+// exists. Every eligible path returns the same generic success message.
+exports.forgotPassword = async (req, res) => {
+  const generic = {
+    message:
+      'If the account details match a registered member, a password reset request has been submitted to the club office.',
+  };
+  try {
+    const phone = canonicalPhone(req.body.phoneNumber || req.body.identifier);
+    const membershipId = String(req.body.membershipId || '').trim().toUpperCase();
+
+    // Invalid input still gets the generic response to avoid enumeration.
+    if (!phone || phone.length !== 10) return res.json(generic);
+
+    const query = { phoneNumber: phone };
+    if (membershipId) query.membershipId = membershipId;
+
+    const user = await User.findOne(query).select('_id fullName membershipId phoneNumber status');
+    if (!user) return res.json(generic);
+
+    // Do not create requests for accounts that cannot meaningfully use them.
+    if (user.status === config.STATUS.REJECTED) return res.json(generic);
+
+    const existing = await PasswordResetRequest.findOne({ user: user._id, status: 'PENDING' }).select('_id');
+    if (!existing) {
+      await PasswordResetRequest.create({
+        user: user._id,
+        fullName: user.fullName || '',
+        membershipId: user.membershipId || '',
+        phoneNumber: user.phoneNumber || phone,
+        status: 'PENDING',
+        requestedAt: new Date(),
+      });
+    }
+
+    return res.json(generic);
+  } catch (err) {
+    // Keep the response non-enumerating even on unexpected errors.
+    return res.json(generic);
+  }
+};
+
+// Authenticated password change. Used for the forced "set a new password" step
+// after an admin-issued temporary password, and also safe for normal use.
+exports.changePassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword, confirmPassword } = req.body;
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ message: 'currentPassword and newPassword are required' });
+    }
+    if (confirmPassword != null && String(confirmPassword) !== String(newPassword)) {
+      return res.status(400).json({ message: 'Passwords do not match' });
+    }
+
+    const problem = validatePassword(newPassword);
+    if (problem) return res.status(400).json({ message: problem });
+
+    if (String(currentPassword) === String(newPassword)) {
+      return res.status(400).json({ message: 'New password must be different from the current password' });
+    }
+
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user) return res.status(401).json({ message: 'User not found' });
+
+    // If the account has no password yet, this is not the right flow.
+    if (!user.hasPassword()) {
+      return res.status(400).json({ message: 'No password is set for this account yet' });
+    }
+
+    const ok = await user.verifyPassword(currentPassword);
+    if (!ok) {
+      return res.status(401).json({ message: 'Current password is incorrect' });
+    }
+
+    user.password = String(newPassword);
+    user.mustChangePassword = false;
+    await user.save();
+
+    // Re-sync role so the returned session payload is current.
+    await syncDesignationRole(user);
+    const fresh = await User.findById(user._id);
+    const token = signToken(fresh || user);
+    return res.json({
+      message: 'Password updated successfully',
+      token,
+      user: publicUser(fresh || user),
+    });
+  } catch (err) {
+    return res.status(500).json({ message: err.message || 'Could not change password' });
   }
 };
 

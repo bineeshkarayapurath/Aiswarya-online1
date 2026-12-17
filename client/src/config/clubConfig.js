@@ -186,6 +186,7 @@ export function moduleEnabled(moduleKey) {
     gallery: 'enableGallery',
     assets: 'enableAssets',
     settings: 'enableSettings',
+    passwordResets: 'enableMembers',
     vanitha: 'enableVanitha',
     bala: 'enableBala',
     yuvatha: 'enableYuvatha',

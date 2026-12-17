@@ -53,6 +53,7 @@ export const MODULE_PERMISSIONS = {
   yuvatha: EXEC_GROUP,
   assets: EXEC_GROUP,
   settings: ['President', 'Secretary'],
+  passwordResets: EXEC_GROUP,
 };
 
 // An authority account without a designation keeps full access (legacy

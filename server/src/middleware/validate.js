@@ -107,4 +107,46 @@ const adminLoginRules = validate([
   body('password').optional({ nullable: true }).isString().isLength({ max: config.PASSWORD.maxLength }),
 ]);
 
-module.exports = { validate, registerRules, loginRules, setPasswordRules, adminLoginRules };
+const forgotPasswordRules = validate([
+  body('phoneNumber')
+    .exists({ checkFalsy: true })
+    .withMessage('Phone number is required')
+    .isString()
+    .trim(),
+  body('membershipId')
+    .optional({ nullable: true })
+    .isString()
+    .trim()
+    .isLength({ max: 40 })
+    .withMessage('Membership ID is too long'),
+]);
+
+const changePasswordRules = validate([
+  body('currentPassword')
+    .exists({ checkFalsy: true })
+    .withMessage('Current password is required')
+    .isString()
+    .isLength({ max: config.PASSWORD.maxLength }),
+  body('newPassword')
+    .exists({ checkFalsy: true })
+    .withMessage('New password is required')
+    .isString()
+    .isLength({ min: config.PASSWORD.minLength })
+    .withMessage(`Password must be at least ${config.PASSWORD.minLength} characters`)
+    .isLength({ max: config.PASSWORD.maxLength })
+    .withMessage(`Password must be at most ${config.PASSWORD.maxLength} characters`),
+  body('confirmPassword')
+    .optional({ nullable: true })
+    .custom((value, { req }) => value == null || String(value) === String(req.body.newPassword))
+    .withMessage('Passwords do not match'),
+]);
+
+module.exports = {
+  validate,
+  registerRules,
+  loginRules,
+  setPasswordRules,
+  adminLoginRules,
+  forgotPasswordRules,
+  changePasswordRules,
+};

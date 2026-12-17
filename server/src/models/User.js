@@ -46,6 +46,11 @@ const UserSchema = new mongoose.Schema(
   // password-age / forced-rotation rules.
   passwordUpdatedAt: { type: Date, default: null },
 
+  // Set by an admin-assisted password reset. While true, the client must force
+  // the member through the change-password flow before allowing normal access.
+  // Cleared only by a successful authenticated POST /api/auth/change-password.
+  mustChangePassword: { type: Boolean, default: false },
+
   // Encrypted at rest (field-level AES-256-CBC).
   email: encryptedString({ default: '' }),
   membershipId: { type: String, index: { unique: true, sparse: true } },

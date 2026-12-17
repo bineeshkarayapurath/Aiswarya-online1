@@ -27,6 +27,7 @@ import {
   CalendarDays,
   BookMarked,
   Vote,
+  KeyRound,
 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import Spinner from '../components/Spinner';
@@ -71,6 +72,14 @@ const MODULES = [
     icon: Users,
     chip: 'bg-emerald-100 text-emerald-800',
     card: 'hover:border-emerald-600/40',
+  },
+  {
+    key: 'passwordResets',
+    titleKey: 'admin.modules.passwordResets.title',
+    descKey: 'admin.modules.passwordResets.desc',
+    icon: KeyRound,
+    chip: 'bg-amber-100 text-amber-800',
+    card: 'hover:border-amber-500/40',
   },
   {
     key: 'committee',
@@ -286,8 +295,9 @@ export default function AuthorityDashboard() {
             {active.key === 'catalog' && <CatalogPanel />}
             {active.key === 'issues' && <BorrowingPanel />}
             {active.key === 'committee' && <ExecutiveCommittee />}
+            {active.key === 'passwordResets' && <PasswordResetsPanel />}
             {active.key === 'assets' && <AssetsPanel />}
-            {!['approvals', 'members', 'committee', 'settings', 'vanitha', 'bala', 'yuvatha', 'programs', 'programRegistration', 'upcomingEvents', 'bookRequests', 'polls', 'accounts', 'vouchers', 'communityService', 'gallery', 'catalog', 'issues', 'assets'].includes(active.key) && (
+            {!['approvals', 'members', 'committee', 'passwordResets', 'settings', 'vanitha', 'bala', 'yuvatha', 'programs', 'programRegistration', 'upcomingEvents', 'bookRequests', 'polls', 'accounts', 'vouchers', 'communityService', 'gallery', 'catalog', 'issues', 'assets'].includes(active.key) && (
               <PlaceholderPanel module={active.data} />
             )}
           </ModuleModal>
@@ -360,6 +370,171 @@ function EventProgramModule() {
         {tab === 'manage' && <EventProgramManager />}
         {tab === 'registrations' && <EventRegistrationsList />}
       </div>
+    </div>
+  );
+}
+
+function PasswordResetsPanel() {
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState('');
+  const [resolved, setResolved] = useState(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get('/admin/password-resets');
+      setRequests(data.requests || []);
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Failed to load password reset requests');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const resolve = async (id) => {
+    if (!window.confirm('Generate a temporary password for this member?')) return;
+    setBusyId(id);
+    try {
+      const { data } = await api.post(`/admin/password-resets/${id}/resolve`);
+      setResolved(data);
+      toast.success('Temporary password generated');
+      await load();
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Failed to resolve request');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const reject = async (id) => {
+    if (!window.confirm('Reject this password reset request?')) return;
+    setBusyId(id);
+    try {
+      await api.post(`/admin/password-resets/${id}/reject`);
+      toast.success('Request rejected');
+      await load();
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Failed to reject request');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const copyTemp = async () => {
+    if (!resolved?.temporaryPassword) return;
+    try {
+      await navigator.clipboard.writeText(resolved.temporaryPassword);
+      toast.success('Temporary password copied');
+    } catch {
+      toast.error('Could not copy');
+    }
+  };
+
+  const waLink = () => {
+    if (!resolved?.temporaryPassword) return '#';
+    const phone = String(resolved.member?.phoneNumber || '').replace(/\D/g, '');
+    const text = encodeURIComponent(
+      `Aiswarya Library password reset\nName: ${resolved.member?.fullName || ''}\nTemporary password: ${resolved.temporaryPassword}\nPlease log in and set a new password immediately.`
+    );
+    const target = phone.length === 10 ? `91${phone}` : phone;
+    return `https://wa.me/${target}?text=${text}`;
+  };
+
+  const fmt = (d) => (d ? new Date(d).toLocaleString() : '—');
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm text-slate-600">Review password reset requests and issue a temporary password. The temporary password is shown only once.</p>
+        <button type="button" onClick={load} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">Refresh</button>
+      </div>
+
+      {resolved?.temporaryPassword && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-amber-900">Temporary password (shown once)</p>
+              <p className="mt-1 text-xs text-amber-800">
+                {resolved.member?.fullName} {resolved.member?.membershipId ? `(${resolved.member.membershipId})` : ''} — {resolved.member?.phoneNumber}
+              </p>
+              <p className="mt-3 rounded-lg bg-white px-3 py-2 font-mono text-lg font-bold tracking-wide text-emerald-900">{resolved.temporaryPassword}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={copyTemp} className="rounded-lg bg-emerald-900 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800">Copy</button>
+              <a href={waLink()} target="_blank" rel="noreferrer" className="rounded-lg bg-green-600 px-3 py-2 text-xs font-bold text-white hover:bg-green-700">WhatsApp</a>
+              <button type="button" onClick={() => setResolved(null)} className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100">Dismiss</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <Spinner />
+      ) : requests.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">No password reset requests.</div>
+      ) : (
+        <div className="overflow-x-auto rounded-2xl border border-slate-200">
+          <table className="min-w-full divide-y divide-slate-200 text-sm">
+            <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Member</th>
+                <th className="px-4 py-3">Membership ID</th>
+                <th className="px-4 py-3">Phone</th>
+                <th className="px-4 py-3">Requested</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 bg-white">
+              {requests.map((r) => (
+                <tr key={r._id}>
+                  <td className="px-4 py-3 font-medium text-slate-900">{r.fullName || '—'}</td>
+                  <td className="px-4 py-3 text-slate-600">{r.membershipId || '—'}</td>
+                  <td className="px-4 py-3 text-slate-600">{r.phoneNumber || '—'}</td>
+                  <td className="px-4 py-3 text-slate-600">{fmt(r.requestedAt)}</td>
+                  <td className="px-4 py-3">
+                    <span className={`inline-flex rounded-full px-2 py-1 text-[11px] font-bold ${
+                      r.status === 'PENDING' ? 'bg-amber-100 text-amber-800' :
+                      r.status === 'RESOLVED' ? 'bg-emerald-100 text-emerald-800' :
+                      'bg-slate-100 text-slate-600'
+                    }`}>
+                      {r.status}
+                    </span>
+                    {r.resolvedBy ? <div className="mt-1 text-[11px] text-slate-400">by {r.resolvedBy}</div> : null}
+                  </td>
+                  <td className="px-4 py-3">
+                    {r.status === 'PENDING' ? (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={busyId === r._id}
+                          onClick={() => resolve(r._id)}
+                          className="rounded-lg bg-emerald-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          {busyId === r._id ? '...' : 'Generate Temp Password'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === r._id}
+                          onClick={() => reject(r._id)}
+                          className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-400">{r.resolvedAt ? fmt(r.resolvedAt) : '—'}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

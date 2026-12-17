@@ -1,8 +1,10 @@
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const config = require('../config/constants');
 const User = require('../models/User');
 const Counter = require('../models/Counter');
+const PasswordResetRequest = require('../models/PasswordResetRequest');
 const { publicUrl } = require('../utils/storage');
 const { generateApplicationPdf, generateIdCardPdf } = require('../services/pdfService');
 const { effectiveRole, resyncDesignationRoles } = require('../services/roleService');
@@ -636,5 +638,107 @@ exports.clearMembers = async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ message: err.message });
+  }
+};
+function generateTemporaryPassword(length = 12) {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '@#%+=?';
+  const all = upper + lower + digits + symbols;
+  const pick = (chars) => chars[crypto.randomInt(0, chars.length)];
+  // Guarantee policy-friendly variety.
+  const required = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  const rest = [];
+  for (let i = required.length; i < length; i += 1) rest.push(pick(all));
+  const chars = required.concat(rest);
+  // Fisher-Yates shuffle.
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+exports.listPasswordResets = async (req, res) => {
+  try {
+    const status = String(req.query.status || '').trim().toUpperCase();
+    const filter = {};
+    if (['PENDING', 'RESOLVED', 'REJECTED'].includes(status)) filter.status = status;
+    const requests = await PasswordResetRequest.find(filter)
+      .sort({ status: 1, requestedAt: -1 })
+      .limit(200)
+      .lean();
+    return res.json({ requests });
+  } catch (err) {
+    return res.status(500).json({ message: err.message || 'Failed to load password reset requests' });
+  }
+};
+
+exports.resolvePasswordReset = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const request = await PasswordResetRequest.findById(id);
+    if (!request) return res.status(404).json({ message: 'Password reset request not found' });
+    if (request.status !== 'PENDING') {
+      return res.status(400).json({ message: `This request is already ${request.status.toLowerCase()}` });
+    }
+
+    const user = await User.findById(request.user).select('+password');
+    if (!user) {
+      request.status = 'REJECTED';
+      request.resolvedAt = new Date();
+      request.resolvedBy = req.user.fullName || '';
+      request.notes = 'Member account not found';
+      await request.save();
+      return res.status(404).json({ message: 'Member account not found for this request' });
+    }
+
+    const temporaryPassword = generateTemporaryPassword(12);
+    user.password = temporaryPassword; // pre-save hook hashes it
+    user.mustChangePassword = true;
+    await user.save();
+
+    request.status = 'RESOLVED';
+    request.resolvedAt = new Date();
+    request.resolvedBy = req.user.fullName || '';
+    await request.save();
+
+    return res.json({
+      message: 'Temporary password generated. Share it with the member and ask them to set a new password after login.',
+      request: {
+        _id: request._id,
+        status: request.status,
+        resolvedAt: request.resolvedAt,
+        resolvedBy: request.resolvedBy,
+      },
+      member: {
+        fullName: user.fullName,
+        membershipId: user.membershipId || '',
+        phoneNumber: user.phoneNumber || '',
+      },
+      temporaryPassword,
+    });
+  } catch (err) {
+    return res.status(500).json({ message: err.message || 'Failed to resolve password reset request' });
+  }
+};
+
+exports.rejectPasswordReset = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const request = await PasswordResetRequest.findById(id);
+    if (!request) return res.status(404).json({ message: 'Password reset request not found' });
+    if (request.status !== 'PENDING') {
+      return res.status(400).json({ message: `This request is already ${request.status.toLowerCase()}` });
+    }
+    request.status = 'REJECTED';
+    request.resolvedAt = new Date();
+    request.resolvedBy = req.user.fullName || '';
+    request.notes = String((req.body && req.body.reason) || '').slice(0, 200);
+    await request.save();
+    return res.json({ message: 'Password reset request rejected', request });
+  } catch (err) {
+    return res.status(500).json({ message: err.message || 'Failed to reject password reset request' });
   }
 };

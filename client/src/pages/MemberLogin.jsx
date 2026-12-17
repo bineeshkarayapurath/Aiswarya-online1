@@ -1,14 +1,15 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { FaUserLock, FaIdCardAlt, FaMobileAlt, FaLock, FaCalendarAlt, FaArrowLeft } from 'react-icons/fa';
+import { FaUserLock, FaIdCardAlt, FaMobileAlt, FaLock, FaCalendarAlt, FaArrowLeft, FaKey } from 'react-icons/fa';
 import api from '../api/client';
 import { normalizePhone } from '../lib/club';
 import { validatePassword, scorePassword, STRENGTH_LABELS, STRENGTH_TONES } from '../lib/password';
 import { useAuth } from '../context/AuthContext';
 import { isAuthorityUser, dashboardPath } from '../lib/permissions';
 import PasswordInput from '../components/PasswordInput';
+import { useLocale } from '../context/LocaleContext';
 
 // Member login: phone number (or Membership ID) + password.
 //
@@ -18,6 +19,7 @@ import PasswordInput from '../components/PasswordInput';
 export default function MemberLogin() {
   const navigate = useNavigate();
   const { user, setAuth } = useAuth();
+  const { t } = useLocale();
   // Where to send the member after a successful sign-in. A shared poll link
   // (/polls/xyz) bounces through here with ?redirect=/polls/xyz so the member
   // lands straight back on that poll and can vote. Only a same-site path is
@@ -38,18 +40,27 @@ export default function MemberLogin() {
   const [dob, setDob] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Forgot-password request (admin-assisted).
+  const [showForgot, setShowForgot] = useState(false);
+  const [forgotPhone, setForgotPhone] = useState('');
+  const [forgotMembershipId, setForgotMembershipId] = useState('');
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotDone, setForgotDone] = useState(false);
+
   // Already logged in? Reflect the active session immediately instead of
   // showing the login screen again.
   if (user) {
     return (
       <Navigate
         to={
-          redirect ||
-          (isAuthorityUser(user)
-            ? dashboardPath(user)
-            : user.status === 'APPROVED'
-              ? '/member/dashboard'
-              : '/pending')
+          user.mustChangePassword
+            ? '/member/set-password'
+            : redirect ||
+              (isAuthorityUser(user)
+                ? dashboardPath(user)
+                : user.status === 'APPROVED'
+                  ? '/member/dashboard'
+                  : '/pending')
         }
         replace
       />
@@ -88,6 +99,11 @@ export default function MemberLogin() {
       }
 
       setAuth(res.data.token, res.data.user);
+      if (res.data.user?.mustChangePassword) {
+        toast.success('Please set a new password to continue');
+        navigate('/member/set-password');
+        return;
+      }
       toast.success(`Welcome back, ${res.data.user.fullName}!`);
       navigate(redirect || dashboardPath(res.data.user));
     } catch (e) {
@@ -123,7 +139,7 @@ export default function MemberLogin() {
         confirmPassword,
         dob,
       });
-      toast.success('Password set — please sign in');
+      toast.success('Password set �?" please sign in');
       setNeedsPassword(false);
       setNewPassword('');
       setConfirmPassword('');
@@ -132,6 +148,25 @@ export default function MemberLogin() {
       toast.error(e.response?.data?.message || 'Could not set password');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const submitForgotPassword = async (e) => {
+    e.preventDefault();
+    const phone = normalizePhone(forgotPhone);
+    if (phone.length !== 10) return toast.error('Enter a valid 10-digit mobile number');
+    setForgotSubmitting(true);
+    try {
+      const res = await api.post('/auth/forgot-password', {
+        phoneNumber: phone,
+        membershipId: forgotMembershipId.trim().toUpperCase() || undefined,
+      });
+      setForgotDone(true);
+      toast.success(res.data?.message || t('passwordReset.successTitle'));
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Could not submit request');
+    } finally {
+      setForgotSubmitting(false);
     }
   };
 
@@ -155,7 +190,7 @@ export default function MemberLogin() {
         </div>
 
         <motion.div
-          key={needsPassword ? 'setpw' : 'login'}
+          key={needsPassword ? 'setpw' : showForgot ? 'forgot' : 'login'}
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.25 }}
@@ -236,6 +271,62 @@ export default function MemberLogin() {
                 <FaArrowLeft className="mr-1 inline" /> Back to login
               </button>
             </form>
+          ) : showForgot ? (
+            <form onSubmit={submitForgotPassword} className="space-y-4">
+              <div className="rounded-xl bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-900">
+                {t('passwordReset.subtitle')}
+              </div>
+              {forgotDone ? (
+                <div className="rounded-xl border border-emerald-200 bg-white p-4 text-sm text-slate-700">
+                  <p className="font-semibold text-emerald-900">{t('passwordReset.successTitle')}</p>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-600">{t('passwordReset.successBody')}</p>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="label">
+                      <FaMobileAlt className="mr-1 text-emerald-900" /> {t('passwordReset.phone')}
+                    </label>
+                    <div className="flex gap-2">
+                      <span className="input !w-16 text-center text-emerald-900">+91</span>
+                      <input
+                        className="input"
+                        inputMode="numeric"
+                        maxLength={10}
+                        placeholder="98765 43210"
+                        value={forgotPhone}
+                        onChange={(e) => setForgotPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="label">
+                      <FaIdCardAlt className="mr-1 text-emerald-900" /> {t('passwordReset.membershipId')}
+                    </label>
+                    <input
+                      className="input"
+                      placeholder="e.g. ALC-001"
+                      value={forgotMembershipId}
+                      onChange={(e) => setForgotMembershipId(e.target.value)}
+                    />
+                  </div>
+                  <button type="submit" disabled={forgotSubmitting} className="btn-primary w-full">
+                    <FaKey />
+                    {forgotSubmitting ? t('passwordReset.submitting') : t('passwordReset.submit')}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowForgot(false);
+                  setForgotDone(false);
+                }}
+                className="w-full text-xs font-semibold text-slate-500 hover:text-emerald-900"
+              >
+                <FaArrowLeft className="mr-1 inline" /> {t('passwordReset.backToLogin')}
+              </button>
+            </form>
           ) : (
             <form onSubmit={login} className="space-y-4">
               <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
@@ -289,6 +380,18 @@ export default function MemberLogin() {
               <button type="submit" disabled={submitting} className="btn-primary w-full">
                 <FaUserLock />
                 {submitting ? 'Signing in...' : 'Login'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowForgot(true);
+                  setForgotDone(false);
+                  setForgotPhone(!isMemberId ? identifier : '');
+                }}
+                className="w-full text-xs font-semibold text-emerald-800 hover:text-emerald-950 hover:underline"
+              >
+                {t('passwordReset.forgot')}
               </button>
             </form>
           )}

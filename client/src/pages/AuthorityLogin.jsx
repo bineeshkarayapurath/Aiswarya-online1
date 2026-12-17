@@ -33,7 +33,7 @@ export default function AuthorityLogin() {
 
   // Already authenticated as an executive officer? Go straight to the dashboard.
   if (user) {
-    return <Navigate to="/admin/dashboard" replace />;
+    return <Navigate to={user.mustChangePassword ? '/member/set-password' : '/admin/dashboard'} replace />;
   }
 
   const login = async (e) => {
@@ -53,6 +53,11 @@ export default function AuthorityLogin() {
         return;
       }
       setAuth(res.data.token, res.data.user);
+      if (res.data.user?.mustChangePassword) {
+        toast.success('Please set a new password to continue');
+        navigate('/member/set-password');
+        return;
+      }
       toast.success('Authority verified');
       navigate('/admin/dashboard');
     } catch (e) {

@@ -99,4 +99,21 @@ const aiLimiter = rateLimit({
   },
 });
 
-module.exports = { authLimiter, signupLimiter, aiLimiter, WINDOW_MS, MAX_FAILURES };
+// Forgot-password is a public, unauthenticated endpoint that creates a record.
+// Count every request (not just failures) to prevent spam and to avoid turning
+// it into a phone-number enumeration oracle via timing/volume side channels.
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: {
+    message: 'Too many password reset requests from your device. Please try again later.',
+  },
+  handler: (req, res, next, options) => {
+    res.setHeader('Retry-After', Math.ceil(options.windowMs / 1000));
+    res.status(options.statusCode).json(options.message);
+  },
+});
+
+module.exports = { authLimiter, signupLimiter, aiLimiter, forgotPasswordLimiter, WINDOW_MS, MAX_FAILURES };

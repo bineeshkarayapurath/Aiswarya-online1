@@ -11,8 +11,15 @@ import MemberLogin from './pages/MemberLogin';
 import MemberDashboard from './pages/MemberDashboard';
 import AuthorityLogin from './pages/AuthorityLogin';
 import AuthorityDashboard from './pages/AuthorityDashboard';
+import SetNewPassword from './pages/SetNewPassword';
 import { useAuth } from './context/AuthContext';
 import { isAuthorityUser } from './lib/permissions';
+
+function MustChangePasswordGuard({ children }) {
+  const { user } = useAuth();
+  if (user?.mustChangePassword) return <Navigate to="/member/set-password" replace />;
+  return children;
+}
 
 function MemberOnly({ children }) {
   const { user } = useAuth();
@@ -22,6 +29,7 @@ function MemberOnly({ children }) {
   if (!user || user.status !== 'APPROVED') {
     return <Navigate to="/member-login" replace />;
   }
+  if (user.mustChangePassword) return <Navigate to="/member/set-password" replace />;
   return children;
 }
 
@@ -34,6 +42,7 @@ function AdminOnly({ children }) {
   if (!isAuthorityUser(user)) {
     return <Navigate to="/authority-zone" replace />;
   }
+  if (user.mustChangePassword) return <Navigate to="/member/set-password" replace />;
   return children;
 }
 
@@ -56,6 +65,7 @@ export default function App() {
           <Route path="/pending" element={<PendingApproval />} />
           <Route path="/pending-status" element={<PendingApproval />} />
           <Route path="/member-login" element={<MemberLogin />} />
+          <Route path="/member/set-password" element={<SetNewPassword />} />
           <Route
             path="/member/dashboard"
             element={

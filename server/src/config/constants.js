@@ -245,6 +245,7 @@ module.exports = {
     yuvatha: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
     assets: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
     settings: ['President', 'Secretary'],
+    passwordResets: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
   },
   SECTIONS: ['Main', 'Vanitha Vedi', 'Bala Vedi', 'Yuvatha'],
   OFFICIABLE_SECTIONS: ['Vanitha Vedi', 'Bala Vedi', 'Yuvatha'],
