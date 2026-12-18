@@ -80,10 +80,14 @@ router.post('/auth/login', authLimiter, loginRules, auth.login);
 // First-login password setup for accounts that predate the password field.
 // Only ever sets a FIRST password; it can never overwrite an existing one.
 router.post('/auth/set-password', authLimiter, setPasswordRules, auth.setPassword);
-// Public forgot-password intake (non-enumerating). Only ALC-001 receives a
-// direct-reset token; everyone else gets a PENDING request for admin review.
+// Public forgot-password intake. For ALC-001 this is the strict identity check;
+// everyone else still gets a PENDING request for admin review.
 router.post('/auth/forgot-password', forgotPasswordLimiter, forgotPasswordRules, auth.forgotPassword);
-// Direct self-reset for the verified primary admin only (token issued by forgot-password).
+// Step 1 — explicit primary-admin verify endpoint used by the two-step modal.
+router.post('/auth/forgot-password/verify-admin', forgotPasswordLimiter, forgotPasswordRules, auth.verifyAdminPasswordReset);
+// Step 2 — requires the short-lived token returned by step 1.
+router.post('/auth/forgot-password/reset-admin', authLimiter, resetPasswordDirectRules, auth.resetAdminPassword);
+// Legacy aliases kept so existing clients keep working.
 router.post('/auth/reset-password-direct', authLimiter, resetPasswordDirectRules, auth.resetPasswordDirect);
 // Authenticated password change (used when mustChangePassword is true).
 router.post('/auth/change-password', requireAuth, changePasswordRules, auth.changePassword);

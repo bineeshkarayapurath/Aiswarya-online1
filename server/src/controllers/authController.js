@@ -18,13 +18,31 @@ function canonicalPhone(v) {
 const SUPER_ADMIN_PHONES = config.SUPER_ADMIN_PHONES.map(canonicalPhone);
 
 // The only membership ID allowed to bypass the admin-approval reset queue.
-// Both "ALC-001" and "ALC001" (any case) normalise to this canonical value.
+// Input is trimmed + uppercased; both "ALC-001" and "ALC001" are accepted and
+// treated as the same primary-admin account.
 const PRIMARY_ADMIN_MEMBERSHIP_ID = 'ALC-001';
 const PRIMARY_ADMIN_ID_PATTERN = /^ALC-?001$/i;
 
-function normalizePrimaryAdminMembershipId(value) {
-  const raw = String(value || '').trim();
-  return PRIMARY_ADMIN_ID_PATTERN.test(raw) ? PRIMARY_ADMIN_MEMBERSHIP_ID : null;
+function normalizeMembershipId(value) {
+  return String(value || '').trim().toUpperCase();
+}
+
+function isPrimaryAdminMembershipId(value) {
+  const normalized = normalizeMembershipId(value);
+  return normalized === 'ALC-001' || normalized === 'ALC001';
+}
+
+// Strict step-1 lookup: the phone AND the membership ID must resolve to one
+// exact ALC-001 user record. Anything else is a mismatch, never a reset token.
+async function findVerifiedPrimaryAdmin(phone, rawMembershipId) {
+  if (!isPrimaryAdminMembershipId(rawMembershipId)) return null;
+  const user = await User.findOne({
+    phoneNumber: phone,
+    membershipId: { $regex: PRIMARY_ADMIN_ID_PATTERN },
+  }).select('_id fullName membershipId phoneNumber status role designation');
+  if (!user || user.status === config.STATUS.REJECTED) return null;
+  if (!isPrimaryAdminMembershipId(user.membershipId)) return null;
+  return user;
 }
 
 // Look the account up by whatever the member typed, WITH the password hash
@@ -404,54 +422,61 @@ function signPasswordResetToken(user) {
 }
 
 // Public forgot-password intake.
-// - Only the primary admin (ALC-001 / ALC001, any case) may reset directly
-//   after phone + membership ID verification. The check is server-side only.
-// - Every other account creates a PENDING request for office approval.
-// Anti-enumeration: unknown/mismatched details return a generic response.
+// - ALC-001 (also accepted as ALC001, any case) is verified strictly by phone
+//   + membership ID on the server. A mismatch returns a clear error and never
+//   advances to the password step.
+// - Every other account keeps the existing PENDING admin-approval flow.
+// - Unknown non-primary details stay non-enumerating.
 exports.forgotPassword = async (req, res) => {
   const generic = {
     ok: true,
+    adminVerified: false,
     directReset: false,
     message:
       'If the account details match a registered member, a password reset request has been submitted to the club office for admin approval.',
   };
+  const mismatch = {
+    ok: false,
+    adminVerified: false,
+    directReset: false,
+    code: 'PRIMARY_ADMIN_MISMATCH',
+    message: 'Phone number and Membership ID do not match the primary admin account.',
+  };
   try {
     const phone = canonicalPhone(req.body.phoneNumber || req.body.identifier);
     const rawMembershipId = String(req.body.membershipId || '').trim();
-    const primaryAdminId = normalizePrimaryAdminMembershipId(rawMembershipId);
 
     // Both fields are required for this flow.
     if (!phone || phone.length !== 10 || !rawMembershipId) {
       return res.status(400).json({ message: 'Phone number and membership ID are required' });
     }
 
-    // For ALC-001 input, accept both ALC-001 and ALC001 (any case) and require
-    // the stored record to normalise to the same canonical ID. The phone is part
-    // of the query, so both values must belong to that exact user.
-    const membershipQuery = primaryAdminId
-      ? { membershipId: { $regex: PRIMARY_ADMIN_ID_PATTERN } }
-      : rawMembershipId.toUpperCase();
-    const user = await User.findOne({ phoneNumber: phone, membershipId: membershipQuery }).select(
-      '_id fullName membershipId phoneNumber status role designation'
-    );
+    // Step 1 — primary-admin identity check. Both values must belong to one
+    // exact ALC-001 record; a failure is explicit, not a reset token.
+    if (isPrimaryAdminMembershipId(rawMembershipId)) {
+      const user = await findVerifiedPrimaryAdmin(phone, rawMembershipId);
+      if (!user) return res.status(400).json(mismatch);
 
-    // No match: generic non-enumerating response.
-    if (!user) return res.json(generic);
-    if (user.status === config.STATUS.REJECTED) return res.json(generic);
-
-    if (
-      primaryAdminId &&
-      normalizePrimaryAdminMembershipId(user.membershipId) === PRIMARY_ADMIN_MEMBERSHIP_ID
-    ) {
       return res.json({
         ok: true,
+        adminVerified: true,
+        primaryAdmin: true,
         directReset: true,
         message: 'Account verified. You may set a new password now.',
         resetToken: signPasswordResetToken(user),
       });
     }
 
-    // Everyone else: admin-approval flow only.
+    // Everyone else: existing admin-approval flow, unchanged.
+    const user = await User.findOne({
+      phoneNumber: phone,
+      membershipId: normalizeMembershipId(rawMembershipId),
+    }).select('_id fullName membershipId phoneNumber status role designation');
+
+    // No match: generic non-enumerating response.
+    if (!user) return res.json(generic);
+    if (user.status === config.STATUS.REJECTED) return res.json(generic);
+
     const existing = await PasswordResetRequest.findOne({ user: user._id, status: 'PENDING' }).select('_id');
     if (!existing) {
       await PasswordResetRequest.create({
@@ -466,6 +491,7 @@ exports.forgotPassword = async (req, res) => {
 
     return res.json({
       ok: true,
+      adminVerified: false,
       directReset: false,
       message:
         'Your password reset request has been sent to the club admin. You can reset your password after admin approval.',
@@ -475,8 +501,13 @@ exports.forgotPassword = async (req, res) => {
   }
 };
 
-// Direct password reset for the primary admin only. Requires the short-lived
-// reset token issued by forgotPassword after phone+membershipId verification.
+// Explicit step-1 endpoint used by the two-step modal. It runs the exact same
+// strict primary-admin verification; regular members still get the untouched
+// admin-approval path from forgotPassword.
+exports.verifyAdminPasswordReset = exports.forgotPassword;
+
+// Step 2 — password reset for the primary admin only. Requires the short-lived
+// signed token issued by step 1, so this endpoint cannot be called directly.
 exports.resetPasswordDirect = async (req, res) => {
   try {
     const { resetToken, newPassword, confirmPassword } = req.body;
@@ -513,7 +544,7 @@ exports.resetPasswordDirect = async (req, res) => {
     }
 
     // Re-check server-side; never trust the token or any client-side flag.
-    if (normalizePrimaryAdminMembershipId(user.membershipId) !== PRIMARY_ADMIN_MEMBERSHIP_ID) {
+    if (!isPrimaryAdminMembershipId(user.membershipId)) {
       return res.status(403).json({ message: 'Direct password reset is only available for the primary admin' });
     }
 
@@ -524,7 +555,9 @@ exports.resetPasswordDirect = async (req, res) => {
     await syncDesignationRole(user);
 
     return res.json({
-      message: 'Password reset successful. Please sign in with your new password.',
+      ok: true,
+      passwordSaved: true,
+      message: 'Primary admin password saved successfully. You can now sign in with the new password.',
       token: signToken(user),
       user: publicUser(user),
     });
@@ -532,6 +565,9 @@ exports.resetPasswordDirect = async (req, res) => {
     return res.status(500).json({ message: err.message || 'Could not reset password' });
   }
 };
+
+// Explicit step-2 endpoint alias for the two-step modal.
+exports.resetAdminPassword = exports.resetPasswordDirect;
 
 // Authenticated password change. Used for the forced "set a new password" step
 // after an admin-issued temporary password, and also safe for normal use.
