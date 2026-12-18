@@ -2,13 +2,14 @@ import { useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { FaUserLock, FaIdCardAlt, FaMobileAlt, FaLock, FaCalendarAlt, FaArrowLeft, FaKey } from 'react-icons/fa';
+import { FaUserLock, FaIdCardAlt, FaMobileAlt, FaLock, FaCalendarAlt, FaArrowLeft } from 'react-icons/fa';
 import api from '../api/client';
 import { normalizePhone } from '../lib/club';
 import { validatePassword, scorePassword, STRENGTH_LABELS, STRENGTH_TONES } from '../lib/password';
 import { useAuth } from '../context/AuthContext';
 import { isAuthorityUser, dashboardPath } from '../lib/permissions';
 import PasswordInput from '../components/PasswordInput';
+import ForgotPasswordForm from '../components/ForgotPasswordForm';
 import { useLocale } from '../context/LocaleContext';
 
 export default function MemberLogin() {
@@ -29,16 +30,8 @@ export default function MemberLogin() {
   const [dob, setDob] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Forgot-password flow.
+  // Forgot-password flow. All intake/decision logic lives in ForgotPasswordForm.
   const [showForgot, setShowForgot] = useState(false);
-  const [forgotPhone, setForgotPhone] = useState('');
-  const [forgotMembershipId, setForgotMembershipId] = useState('');
-  const [forgotSubmitting, setForgotSubmitting] = useState(false);
-  const [forgotDone, setForgotDone] = useState(false);
-  const [forgotMessage, setForgotMessage] = useState('');
-  const [directResetToken, setDirectResetToken] = useState('');
-  const [directNewPassword, setDirectNewPassword] = useState('');
-  const [directConfirmPassword, setDirectConfirmPassword] = useState('');
 
   if (user) {
     return (
@@ -130,62 +123,7 @@ export default function MemberLogin() {
     }
   };
 
-  const submitForgotPassword = async (e) => {
-    e.preventDefault();
-    const phone = normalizePhone(forgotPhone);
-    const membershipId = forgotMembershipId.trim().toUpperCase();
-    if (phone.length !== 10) return toast.error(t('passwordReset.invalidPhone'));
-    if (!membershipId) return toast.error(t('passwordReset.membershipIdRequired'));
-
-    setForgotSubmitting(true);
-    try {
-      const res = await api.post('/auth/forgot-password', { phoneNumber: phone, membershipId });
-      if (res.data?.directReset && res.data?.resetToken) {
-        setDirectResetToken(res.data.resetToken);
-        setForgotMessage(res.data.message || t('passwordReset.directVerified'));
-        setForgotDone(false);
-      } else {
-        setDirectResetToken('');
-        setForgotDone(true);
-        setForgotMessage(res.data?.message || t('passwordReset.requestSent'));
-      }
-    } catch (err) {
-      toast.error(err.response?.data?.message || t('passwordReset.requestFailed'));
-    } finally {
-      setForgotSubmitting(false);
-    }
-  };
-
-  const submitDirectReset = async (e) => {
-    e.preventDefault();
-    const problem = validatePassword(directNewPassword);
-    if (problem) return toast.error(problem);
-    if (directNewPassword !== directConfirmPassword) return toast.error(t('passwordReset.mismatch'));
-    setForgotSubmitting(true);
-    try {
-      const res = await api.post('/auth/reset-password-direct', {
-        resetToken: directResetToken,
-        newPassword: directNewPassword,
-        confirmPassword: directConfirmPassword,
-      });
-      toast.success(res.data?.message || t('passwordReset.resetSuccess'));
-      setShowForgot(false);
-      setDirectResetToken('');
-      setDirectNewPassword('');
-      setDirectConfirmPassword('');
-      setForgotPhone('');
-      setForgotMembershipId('');
-      setForgotMessage('');
-      setForgotDone(false);
-    } catch (err) {
-      toast.error(err.response?.data?.message || t('passwordReset.resetFailed'));
-    } finally {
-      setForgotSubmitting(false);
-    }
-  };
-
   const score = scorePassword(newPassword);
-  const directScore = scorePassword(directNewPassword);
 
   return (
     <div className="mx-auto max-w-md px-4 py-16">
@@ -203,7 +141,7 @@ export default function MemberLogin() {
         </div>
 
         <motion.div
-          key={needsPassword ? 'setpw' : showForgot ? (directResetToken ? 'direct' : 'forgot') : 'login'}
+          key={needsPassword ? 'setpw' : showForgot ? 'forgot' : 'login'}
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.25 }}
@@ -274,99 +212,17 @@ export default function MemberLogin() {
               </button>
             </form>
           ) : showForgot ? (
-            directResetToken ? (
-              <form onSubmit={submitDirectReset} className="space-y-4">
-                <div className="rounded-xl bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-900">
-                  {forgotMessage || t('passwordReset.directVerified')}
-                </div>
-                <PasswordInput
-                  label={t('passwordReset.newPassword')}
-                  icon={<FaLock className="text-xs" />}
-                  value={directNewPassword}
-                  onChange={(e) => setDirectNewPassword(e.target.value)}
-                  autoComplete="new-password"
-                />
-                {directNewPassword && (
-                  <div>
-                    <div className="mb-1 flex gap-1">
-                      {[1, 2, 3, 4].map((i) => (
-                        <div key={i} className={`h-1.5 flex-1 rounded-full transition ${i <= directScore ? STRENGTH_TONES[directScore] : 'bg-slate-200'}`} />
-                      ))}
-                    </div>
-                    <p className="text-[11px] text-slate-400">{t('passwordReset.strength')}: {STRENGTH_LABELS[directScore]}</p>
-                  </div>
-                )}
-                <PasswordInput
-                  label={t('passwordReset.confirmPassword')}
-                  icon={<FaLock className="text-xs" />}
-                  value={directConfirmPassword}
-                  onChange={(e) => setDirectConfirmPassword(e.target.value)}
-                  autoComplete="new-password"
-                />
-                {directConfirmPassword && directNewPassword !== directConfirmPassword && (
-                  <p className="text-xs font-semibold text-red-600">{t('passwordReset.mismatch')}</p>
-                )}
-                <button type="submit" disabled={forgotSubmitting} className="btn-primary w-full">
-                  {forgotSubmitting ? t('passwordReset.saving') : t('passwordReset.resetPassword')}
-                </button>
-                <button type="button" onClick={() => { setDirectResetToken(''); setDirectNewPassword(''); setDirectConfirmPassword(''); }} className="w-full text-xs font-semibold text-slate-500 hover:text-emerald-900">
-                  <FaArrowLeft className="mr-1 inline" /> {t('passwordReset.backToLogin')}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={submitForgotPassword} className="space-y-4">
-                <div className="rounded-xl bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-900">
-                  {t('passwordReset.subtitle')}
-                </div>
-                {forgotDone ? (
-                  <div className="rounded-xl border border-emerald-200 bg-white p-4 text-sm text-slate-700">
-                    <p className="font-semibold text-emerald-900">{t('passwordReset.successTitle')}</p>
-                    <p className="mt-2 text-xs leading-relaxed text-slate-600">{forgotMessage || t('passwordReset.successBody')}</p>
-                  </div>
-                ) : (
-                  <>
-                    <div>
-                      <label className="label">
-                        <FaMobileAlt className="mr-1 text-emerald-900" /> {t('passwordReset.phone')}
-                      </label>
-                      <div className="flex gap-2">
-                        <span className="input !w-16 text-center text-emerald-900">+91</span>
-                        <input
-                          className="input"
-                          inputMode="numeric"
-                          maxLength={10}
-                          placeholder="98765 43210"
-                          value={forgotPhone}
-                          onChange={(e) => setForgotPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="label">
-                        <FaIdCardAlt className="mr-1 text-emerald-900" /> {t('passwordReset.membershipId')}
-                      </label>
-                      <input
-                        className="input"
-                        placeholder="e.g. ALC-001"
-                        value={forgotMembershipId}
-                        onChange={(e) => setForgotMembershipId(e.target.value)}
-                      />
-                    </div>
-                    <button type="submit" disabled={forgotSubmitting} className="btn-primary w-full">
-                      <FaKey />
-                      {forgotSubmitting ? t('passwordReset.submitting') : t('passwordReset.submit')}
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => { setShowForgot(false); setForgotDone(false); setDirectResetToken(''); setForgotMessage(''); }}
-                  className="w-full text-xs font-semibold text-slate-500 hover:text-emerald-900"
-                >
-                  <FaArrowLeft className="mr-1 inline" /> {t('passwordReset.backToLogin')}
-                </button>
-              </form>
-            )
+            <ForgotPasswordForm
+              t={t}
+              initialPhone={isMemberId ? '' : identifier}
+              onBack={() => setShowForgot(false)}
+              onAuthenticated={(token, authUser) => {
+                setAuth(token, authUser);
+                setShowForgot(false);
+                navigate(redirect || dashboardPath(authUser));
+              }}
+              onDone={() => setShowForgot(false)}
+            />
           ) : (
             <form onSubmit={login} className="space-y-4">
               <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
@@ -424,13 +280,7 @@ export default function MemberLogin() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setShowForgot(true);
-                  setForgotDone(false);
-                  setForgotMessage('');
-                  setDirectResetToken('');
-                  setForgotPhone(!isMemberId ? identifier : '');
-                }}
+                onClick={() => setShowForgot(true)}
                 className="w-full text-xs font-semibold text-emerald-800 hover:text-emerald-950 hover:underline"
               >
                 {t('passwordReset.forgot')}

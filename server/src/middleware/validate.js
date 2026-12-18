@@ -136,8 +136,10 @@ const resetPasswordDirectRules = validate([
     .isLength({ max: config.PASSWORD.maxLength })
     .withMessage(`Password must be at most ${config.PASSWORD.maxLength} characters`),
   body('confirmPassword')
-    .optional({ nullable: true })
-    .custom((value, { req }) => value == null || String(value) === String(req.body.newPassword))
+    .exists({ checkFalsy: true })
+    .withMessage('Confirm password is required')
+    .isString()
+    .custom((value, { req }) => String(value) === String(req.body.newPassword))
     .withMessage('Passwords do not match'),
 ]);
 

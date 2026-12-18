@@ -80,10 +80,10 @@ router.post('/auth/login', authLimiter, loginRules, auth.login);
 // First-login password setup for accounts that predate the password field.
 // Only ever sets a FIRST password; it can never overwrite an existing one.
 router.post('/auth/set-password', authLimiter, setPasswordRules, auth.setPassword);
-// Public forgot-password intake (non-enumerating). Creates a reset request for
-// admin review; does not issue tokens or change passwords.
+// Public forgot-password intake (non-enumerating). Only ALC-001 receives a
+// direct-reset token; everyone else gets a PENDING request for admin review.
 router.post('/auth/forgot-password', forgotPasswordLimiter, forgotPasswordRules, auth.forgotPassword);
-// Direct self-reset for verified core admins only (token issued by forgot-password).
+// Direct self-reset for the verified primary admin only (token issued by forgot-password).
 router.post('/auth/reset-password-direct', authLimiter, resetPasswordDirectRules, auth.resetPasswordDirect);
 // Authenticated password change (used when mustChangePassword is true).
 router.post('/auth/change-password', requireAuth, changePasswordRules, auth.changePassword);

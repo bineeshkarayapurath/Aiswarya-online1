@@ -106,10 +106,9 @@ function canonicalPhone(v) {
 
 const SUPER_ADMIN_PHONES = new Set((config.SUPER_ADMIN_PHONES || []).map(canonicalPhone).filter(Boolean));
 
-// Core admins eligible for direct self-service password reset (no admin approval).
-// Strictly: allowlisted ADMIN_MEMBER_IDS (ALC-001/002/003) OR President/Secretary
-// designation OR configured SUPER_ADMIN_PHONES. SUPER_ADMIN role is also core.
-// Checked server-side only.
+// Broad "core admin" authority helper. It is NOT used to grant password-reset
+// bypasses: the forgot-password flow only allows ALC-001 directly, verified in
+// authController. This helper remains for general authority checks.
 function isCoreAdmin(user) {
   if (!user) return false;
   if (user.role === config.ROLES.SUPER_ADMIN) return true;

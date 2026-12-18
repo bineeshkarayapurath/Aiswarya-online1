@@ -3,7 +3,7 @@ const config = require('../config/constants');
 const User = require('../models/User');
 const PasswordResetRequest = require('../models/PasswordResetRequest');
 const { signToken } = require('../middleware/auth');
-const { syncDesignationRole, isCoreAdmin } = require('../services/roleService');
+const { syncDesignationRole } = require('../services/roleService');
 
 // Normalise a phone number so "9999999999", "919999999999", "+91 99999 99999"
 // all match the same value (Indian mobile = 10 digits). The phone number is the
@@ -16,6 +16,16 @@ function canonicalPhone(v) {
 }
 
 const SUPER_ADMIN_PHONES = config.SUPER_ADMIN_PHONES.map(canonicalPhone);
+
+// The only membership ID allowed to bypass the admin-approval reset queue.
+// Both "ALC-001" and "ALC001" (any case) normalise to this canonical value.
+const PRIMARY_ADMIN_MEMBERSHIP_ID = 'ALC-001';
+const PRIMARY_ADMIN_ID_PATTERN = /^ALC-?001$/i;
+
+function normalizePrimaryAdminMembershipId(value) {
+  const raw = String(value || '').trim();
+  return PRIMARY_ADMIN_ID_PATTERN.test(raw) ? PRIMARY_ADMIN_MEMBERSHIP_ID : null;
+}
 
 // Look the account up by whatever the member typed, WITH the password hash
 // attached. The hash is select:false on the schema, so a credential check has to
@@ -382,17 +392,21 @@ exports.adminLogin = async (req, res) => {
 };
 
 function signPasswordResetToken(user) {
+  // pwdAt makes the token single-use: the pre('save') bcrypt hook advances
+  // passwordUpdatedAt on every password change, so a replayed token no longer
+  // matches the stored value.
+  const pwdAt = user.passwordUpdatedAt ? new Date(user.passwordUpdatedAt).toISOString() : null;
   return jwt.sign(
-    { id: user._id, purpose: 'password_reset' },
+    { id: user._id, purpose: 'password_reset', pwdAt },
     config.JWT_SECRET,
     { expiresIn: '10m' }
   );
 }
 
-// Public forgot-password intake with role-based behavior.
-// - Core admins (ADMIN_MEMBER_IDS / President / Secretary / SUPER_ADMIN): may
-//   reset directly after phone + membership ID verification (no login/approval).
-// - All other members: create a PENDING request for admin approval; no direct reset.
+// Public forgot-password intake.
+// - Only the primary admin (ALC-001 / ALC001, any case) may reset directly
+//   after phone + membership ID verification. The check is server-side only.
+// - Every other account creates a PENDING request for office approval.
 // Anti-enumeration: unknown/mismatched details return a generic response.
 exports.forgotPassword = async (req, res) => {
   const generic = {
@@ -403,14 +417,21 @@ exports.forgotPassword = async (req, res) => {
   };
   try {
     const phone = canonicalPhone(req.body.phoneNumber || req.body.identifier);
-    const membershipId = String(req.body.membershipId || '').trim().toUpperCase();
+    const rawMembershipId = String(req.body.membershipId || '').trim();
+    const primaryAdminId = normalizePrimaryAdminMembershipId(rawMembershipId);
 
     // Both fields are required for this flow.
-    if (!phone || phone.length !== 10 || !membershipId) {
+    if (!phone || phone.length !== 10 || !rawMembershipId) {
       return res.status(400).json({ message: 'Phone number and membership ID are required' });
     }
 
-    const user = await User.findOne({ phoneNumber: phone, membershipId }).select(
+    // For ALC-001 input, accept both ALC-001 and ALC001 (any case) and require
+    // the stored record to normalise to the same canonical ID. The phone is part
+    // of the query, so both values must belong to that exact user.
+    const membershipQuery = primaryAdminId
+      ? { membershipId: { $regex: PRIMARY_ADMIN_ID_PATTERN } }
+      : rawMembershipId.toUpperCase();
+    const user = await User.findOne({ phoneNumber: phone, membershipId: membershipQuery }).select(
       '_id fullName membershipId phoneNumber status role designation'
     );
 
@@ -418,8 +439,10 @@ exports.forgotPassword = async (req, res) => {
     if (!user) return res.json(generic);
     if (user.status === config.STATUS.REJECTED) return res.json(generic);
 
-    // Core admin: allow direct reset (verified server-side).
-    if (isCoreAdmin(user)) {
+    if (
+      primaryAdminId &&
+      normalizePrimaryAdminMembershipId(user.membershipId) === PRIMARY_ADMIN_MEMBERSHIP_ID
+    ) {
       return res.json({
         ok: true,
         directReset: true,
@@ -428,7 +451,7 @@ exports.forgotPassword = async (req, res) => {
       });
     }
 
-    // Regular member / non-core-admin: admin-approval flow only.
+    // Everyone else: admin-approval flow only.
     const existing = await PasswordResetRequest.findOne({ user: user._id, status: 'PENDING' }).select('_id');
     if (!existing) {
       await PasswordResetRequest.create({
@@ -452,7 +475,7 @@ exports.forgotPassword = async (req, res) => {
   }
 };
 
-// Direct password reset for verified core admins only. Requires the short-lived
+// Direct password reset for the primary admin only. Requires the short-lived
 // reset token issued by forgotPassword after phone+membershipId verification.
 exports.resetPasswordDirect = async (req, res) => {
   try {
@@ -460,7 +483,7 @@ exports.resetPasswordDirect = async (req, res) => {
     if (!resetToken || !newPassword) {
       return res.status(400).json({ message: 'resetToken and newPassword are required' });
     }
-    if (confirmPassword != null && String(confirmPassword) !== String(newPassword)) {
+    if (String(confirmPassword || '') !== String(newPassword)) {
       return res.status(400).json({ message: 'Passwords do not match' });
     }
 
@@ -479,20 +502,32 @@ exports.resetPasswordDirect = async (req, res) => {
 
     const user = await User.findById(payload.id).select('+password');
     if (!user) return res.status(400).json({ message: 'Account not found' });
+    const currentPwdAt = user.passwordUpdatedAt
+      ? new Date(user.passwordUpdatedAt).toISOString()
+      : null;
+    if (payload.pwdAt !== currentPwdAt) {
+      return res.status(400).json({ message: 'Reset link is invalid or expired. Please try again.' });
+    }
     if (user.status === config.STATUS.REJECTED) {
       return res.status(403).json({ message: 'This account is not allowed to reset password' });
     }
 
-    // Enforce core-admin rule again server-side (never trust token alone).
-    if (!isCoreAdmin(user)) {
-      return res.status(403).json({ message: 'Direct password reset is only available for core admins' });
+    // Re-check server-side; never trust the token or any client-side flag.
+    if (normalizePrimaryAdminMembershipId(user.membershipId) !== PRIMARY_ADMIN_MEMBERSHIP_ID) {
+      return res.status(403).json({ message: 'Direct password reset is only available for the primary admin' });
     }
 
     user.password = String(newPassword);
     user.mustChangePassword = false;
     await user.save();
+    // Keep the role in sync before issuing the session, just like normal login.
+    await syncDesignationRole(user);
 
-    return res.json({ message: 'Password reset successful. Please sign in with your new password.' });
+    return res.json({
+      message: 'Password reset successful. Please sign in with your new password.',
+      token: signToken(user),
+      user: publicUser(user),
+    });
   } catch (err) {
     return res.status(500).json({ message: err.message || 'Could not reset password' });
   }

@@ -8,6 +8,8 @@ import { normalizePhone } from '../lib/club';
 import { validatePassword, scorePassword, STRENGTH_LABELS, STRENGTH_TONES } from '../lib/password';
 import { useAuth } from '../context/AuthContext';
 import PasswordInput from '../components/PasswordInput';
+import ForgotPasswordForm from '../components/ForgotPasswordForm';
+import { useLocale } from '../context/LocaleContext';
 
 // Authority Zone login: the officer's own phone number + account password.
 //
@@ -21,6 +23,7 @@ import PasswordInput from '../components/PasswordInput';
 export default function AuthorityLogin() {
   const navigate = useNavigate();
   const { user, setAuth } = useAuth();
+  const { t } = useLocale();
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -30,6 +33,7 @@ export default function AuthorityLogin() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [dob, setDob] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
 
   // Already authenticated as an executive officer? Go straight to the dashboard.
   if (user) {
@@ -113,12 +117,24 @@ export default function AuthorityLogin() {
         </div>
 
         <motion.div
-          key={needsPassword ? 'setpw' : 'login'}
+          key={showForgot ? 'forgot' : needsPassword ? 'setpw' : 'login'}
           initial={{ opacity: 0, x: 24 }}
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.25 }}
         >
-          {needsPassword ? (
+          {showForgot ? (
+            <ForgotPasswordForm
+              t={t}
+              initialPhone={phone}
+              onBack={() => setShowForgot(false)}
+              onAuthenticated={(token, authUser) => {
+                setAuth(token, authUser);
+                setShowForgot(false);
+                navigate('/admin/dashboard');
+              }}
+              onDone={() => setShowForgot(false)}
+            />
+          ) : needsPassword ? (
             <form onSubmit={savePassword} className="space-y-4">
               <div className="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-800">
                 Your officer account was created before password login existed. Choose a
@@ -222,6 +238,13 @@ export default function AuthorityLogin() {
               <button type="submit" disabled={submitting} className="btn-gold w-full">
                 <FaShieldAlt />
                 {submitting ? 'Verifying...' : 'Unlock Authority Zone'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowForgot(true)}
+                className="w-full text-xs font-semibold text-emerald-800 hover:text-emerald-950 hover:underline"
+              >
+                {t('passwordReset.forgot')}
               </button>
               <p className="text-center text-[11px] text-slate-400">
                 Sign in with the mobile number and password from your membership account.
