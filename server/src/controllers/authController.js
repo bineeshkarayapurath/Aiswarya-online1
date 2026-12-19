@@ -20,7 +20,6 @@ const SUPER_ADMIN_PHONES = config.SUPER_ADMIN_PHONES.map(canonicalPhone);
 // The only membership ID allowed to bypass the admin-approval reset queue.
 // Input is trimmed + uppercased; both "ALC-001" and "ALC001" are accepted and
 // treated as the same primary-admin account.
-const PRIMARY_ADMIN_MEMBERSHIP_ID = 'ALC-001';
 const PRIMARY_ADMIN_ID_PATTERN = /^ALC-?001$/i;
 
 function normalizeMembershipId(value) {
@@ -36,10 +35,13 @@ function isPrimaryAdminMembershipId(value) {
 // exact ALC-001 user record. Anything else is a mismatch, never a reset token.
 async function findVerifiedPrimaryAdmin(phone, rawMembershipId) {
   if (!isPrimaryAdminMembershipId(rawMembershipId)) return null;
+  // passwordUpdatedAt must be selected: signPasswordResetToken() embeds it so
+  // step 2 can reject replayed tokens, and an inclusive projection would
+  // otherwise leave it undefined and make every direct reset look expired.
   const user = await User.findOne({
     phoneNumber: phone,
     membershipId: { $regex: PRIMARY_ADMIN_ID_PATTERN },
-  }).select('_id fullName membershipId phoneNumber status role designation');
+  }).select('_id fullName membershipId phoneNumber status role designation passwordUpdatedAt');
   if (!user || user.status === config.STATUS.REJECTED) return null;
   if (!isPrimaryAdminMembershipId(user.membershipId)) return null;
   return user;

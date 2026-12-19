@@ -175,7 +175,15 @@ npm run dev            # http://localhost:5000
 cd client
 npm install
 npm run dev            # http://localhost:5173
+
+# Tests (Node's built-in runner, no extra dependency)
+npm --prefix server test
 ```
+
+`server/test/passwordReset.test.js` covers the two-step reset: the step-1 projection and token
+payload, a full token → new-password round trip, rejection of a replayed token after a password
+change, and the explicit `PRIMARY_ADMIN_MISMATCH` response. Database and role-sync calls are stubbed,
+so no MongoDB instance is needed.
 
 ### Environment
 
@@ -251,6 +259,22 @@ account is told to register first.
 
 `server.js` refuses to boot in production if `JWT_SECRET` is missing or left at its default, or if
 `SUPER_ADMIN_PHONES` is empty.
+
+**Forgot password.** The shared `ForgotPasswordForm` on both login screens uses a two-step flow.
+`POST /api/auth/forgot-password/verify-admin` checks phone + membership ID. Only the primary admin
+(`ALC-001` / `ALC001`, any case) passes this step: the server issues a 10-minute `password_reset`
+JWT and the UI shows the new-password form. A phone/ID mismatch for an `ALC-001` lookup returns
+`PRIMARY_ADMIN_MISMATCH`; every other membership ID goes through the existing admin-approval queue
+(`PENDING` → officer resolves with a temporary password → member is forced to change it on login).
+Unknown non-primary details get a generic response so the endpoint is not a member enumerator.
+
+The reset JWT embeds `pwdAt` (the account's `passwordUpdatedAt`) and step 2
+(`POST /api/auth/forgot-password/reset-admin`) compares it against the stored value before saving,
+so a replayed token stops working as soon as the password changes. The step-1 lookup therefore has
+to `select` `passwordUpdatedAt` explicitly — its projection is inclusive, so omitting the field
+would sign every token with `pwdAt: null` and make every genuine direct reset look expired.
+`POST /api/auth/forgot-password` and `/api/auth/reset-password-direct` remain as aliases for older
+clients. Step 1 is rate-limited separately from sign-in; step 2 uses the normal failed-login limiter.
 
 ### AI Book Assistant
 
