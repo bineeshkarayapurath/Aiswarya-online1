@@ -33,6 +33,8 @@ services:
         sync: false
       - key: FIELD_ENCRYPTION_KEY
         sync: false
+      # Comma-separated bare 10-digit phones of all 3 admins (ALC-001/002/003);
+      # required for ALC-002 and ALC-003 to pass POST /api/auth/admin/login.
       - key: SUPER_ADMIN_PHONES
         sync: false
       - key: PUBLIC_API_URL

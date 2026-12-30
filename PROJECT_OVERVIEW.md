@@ -192,6 +192,80 @@ curl -i -H 'Origin: https://<domain>' \
   https://<domain>/api/public/stats              # 200, same-origin (no CORS needed)
 ```
 
+## MongoDB Atlas, Full Member Reset & 3-Admin Bootstrap
+
+**Fixing `MongoDB connection error: Could not connect to any servers in your MongoDB Atlas cluster` on Render.**
+
+`server/src/config/db.js` validates `MONGO_URI` before connecting (production refuses a leftover
+`localhost` URI), connects with `MONGO_SERVER_SELECTION_TIMEOUT_MS` (default 15s), masks the
+password in logs, and prints actionable hints for server-selection failures vs. auth failures:
+
+- **Atlas → Network Access → Add IP Address**: add `0.0.0.0/0` ("Allow Access from Anywhere"),
+  or add every Render egress IP (Render free-plan outbound IPs rotate, so `0.0.0.0/0` is the
+  reliable choice). Wait for the entry to show as Active.
+- **Atlas → Database Access**: confirm the database user exists, has `readWrite` on the target
+  database, and that its password in Render's `MONGO_URI` is **URL-encoded** (`@` → `%40`,
+  `#` → `%23`, `:` → `%3A`, `/` → `%2F`, `%` → `%25`).
+- **Render → Environment**: set
+  `MONGO_URI=mongodb+srv://<user>:<url-encoded-password>@<cluster>.mongodb.net/<db>?retryWrites=true&w=majority`,
+  plus `JWT_SECRET`, `FIELD_ENCRYPTION_KEY`, `SUPER_ADMIN_PHONES`, `PUBLIC_API_URL`. Confirm the
+  cluster is not paused, then redeploy. `/api/health` returning 200 with `status: "ok"` proves
+  the DB connection succeeded (the API is never started unless `connectDB()` succeeds).
+
+**Full reset (dry-run by default):** `server/scripts/resetMembersAndAdmins.js` removes all
+`users` (pending/approved/rejected applications *and* admins — there is no separate `requests`
+collection; `/api/admin/requests` queries `users` by status), a legacy `requests` collection if
+present, all `passwordresetrequests` / `eventregistrations` / `bookrequests` /
+`accountdeletionlogs`, stale `User` ObjectId references in shared business collections (set to
+`null` or `$pull`ed from `polls.votes`; ledger rows stay), and resets membership counters. The
+unique indexes on `phoneNumber`, `lowerPhone`, `membershipId` are preserved so the same phone
+numbers can register again with no E11000 "already exists / repeat" error.
+
+```bash
+MONGO_URI="mongodb+srv://..." node server/scripts/resetMembersAndAdmins.js          # dry run
+MONGO_URI="mongodb+srv://..." node server/scripts/resetMembersAndAdmins.js --apply  # delete
+```
+
+Run against Render's Atlas DB (from a local machine with `MONGO_URI` override, or Render Shell).
+`authController.register` now also does a canonical phone lookup across `phoneNumber` and
+`lowerPhone` (handling 91-/0-prefixed legacy rows) and converts any E11000 race into a clean
+409 instead of a raw duplicate-key 500.
+
+**Bootstrap the first 3 admins:** `server/scripts/seedInitialAdmins.js` creates/updates
+`ALC-001` (President), `ALC-002` (Secretary), `ALC-003` (Treasurer) with `APPROVED` status,
+`ADMIN` role (or `SUPER_ADMIN` if specified), hashed passwords, and `roleSource: 'designation'`.
+Provide the real officer phones and strong passwords through a JSON file (preferred — keeps
+passwords out of shell history) or `ADMIN_1_*` / `ADMIN_2_*` / `ADMIN_3_*` env vars:
+
+```bash
+node server/scripts/seedInitialAdmins.js --file ./admins.json            # dry run + env check
+node server/scripts/seedInitialAdmins.js --file ./admins.json --apply    # write 3 admins
+node server/scripts/seedInitialAdmins.js --file ./admins.json --verify   # POST /api/auth/admin/login x3
+```
+
+Set the printed `SUPER_ADMIN_PHONES=<p1>,<p2>,<p3>` in Render → Environment and redeploy:
+`adminLogin` requires allowlisted phones for `ALC-002` / `ALC-003` (ALC-001 is also admitted via
+its membership ID). `ADMIN_MEMBER_IDS=ALC-001,ALC-002,ALC-003` (default) grants `ADMIN`.
+
+**Alternative UI/API bootstrap (no script):** register the 3 officers via
+`POST /api/auth/register`, approve them in order via `POST /api/admin/requests/:id/approve`
+(with an admin bearer token — `nextMembershipId()` assigns `ALC-001`, `ALC-002`, `ALC-003`),
+then set designations via `POST /api/admin/committee/designation`
+(`{ membershipId: "ALC-001", designation: "President" }`, etc.), which calls
+`resyncDesignationRoles()`. Add their phones to `SUPER_ADMIN_PHONES` on Render and redeploy.
+
+**Verification checklist:**
+
+```bash
+npm --prefix server test                     # 25+ unit/regression tests, no MongoDB needed
+curl -i https://aiswarya-online1.onrender.com/api/health   # 200, static.served, commit
+curl -i -X POST https://<api>/api/auth/register ...        # 201 (repeat same phone -> 400/409)
+curl -i -X POST https://<api>/api/admin/requests/:id/approve -H "Authorization: Bearer <token>"
+curl -i -X POST https://<api>/api/auth/admin/login \
+  -H 'Content-Type: application/json' -d '{"phone":"<p1>","password":"<pw1>"}'  # 200 + token
+# repeat admin login for ALC-002 and ALC-003 (or run seedInitialAdmins.js --verify)
+```
+
 ## Development
 
 Frontend dev server proxies `/api` → backend via `vite.config.js`.
@@ -217,9 +291,9 @@ so no MongoDB instance is needed.
 
 ### Environment
 
-- **server**: `.env` — `MONGO_URI`, `JWT_SECRET`, `PUBLIC_API_URL`, `CLIENT_URLS`,
-  `CLIENT_DIST_DIR`, `BCRYPT_SALT_ROUNDS`, `PASSWORD_MIN_LENGTH`, `PASSWORD_MAX_LENGTH`, `IMG_BB_API_KEY`,
-  `MEMBERSHIP_PREFIX`, `SUPER_ADMIN_PHONES`, and the optional AI Book Assistant keys
+- **server**: `.env` — `MONGO_URI`, `MONGO_SERVER_SELECTION_TIMEOUT_MS`, `JWT_SECRET`, `PUBLIC_API_URL`,
+  `CLIENT_URLS`, `CLIENT_DIST_DIR`, `BCRYPT_SALT_ROUNDS`, `PASSWORD_MIN_LENGTH`, `PASSWORD_MAX_LENGTH`,
+  `IMG_BB_API_KEY`, `MEMBERSHIP_PREFIX`, `SUPER_ADMIN_PHONES`, `ADMIN_MEMBER_IDS`, and the optional AI Book Assistant keys
   (`OPENROUTER_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_TIMEOUT_MS`, `AI_MAX_PER_HOUR`, plus the
   optional `OPENROUTER_SITE_URL` / `OPENROUTER_APP_NAME` attribution headers).
   See `server/.env.example`.

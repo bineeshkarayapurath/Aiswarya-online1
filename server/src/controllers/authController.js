@@ -178,7 +178,11 @@ exports.register = async (req, res) => {
         .json({ message: 'A valid 10-digit phone number is required' });
     }
 
-    const existing = await User.findOne({ phoneNumber: phone });
+    // Canonical lookup across phoneNumber AND lowerPhone, including 91- and
+    // 0-prefixed spellings. A plain findOne({ phoneNumber: phone }) missed those
+    // legacy rows and then hit the unique index on save with a raw E11000 500 —
+    // the "already exists / repeat" error after a reset.
+    const existing = await findUserByPhone(phone);
     if (existing && existing.status !== 'PENDING_APPROVAL') {
       return res.status(400).json({ message: 'This phone number is already registered' });
     }
@@ -230,6 +234,13 @@ exports.register = async (req, res) => {
       user: publicUser(user),
     });
   } catch (err) {
+    // A race between two submissions (or a stale differently-formatted row) can
+    // still hit the phoneNumber / lowerPhone / membershipId unique indexes.
+    // Report a clean conflict instead of leaking the raw Mongo duplicate-key
+    // error as a 500.
+    if (err && err.code === 11000) {
+      return res.status(409).json({ message: 'This phone number is already registered' });
+    }
     return res.status(500).json({ message: err.message || 'Registration failed' });
   }
 };
