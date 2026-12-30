@@ -74,10 +74,23 @@ module.exports = {
   // server/src/utils/fieldCrypto.js.
   FIELD_ENCRYPTION_KEY:
     process.env.FIELD_ENCRYPTION_KEY || process.env.JWT_SECRET || 'dev-secret-change-me',
-  SUPER_ADMIN_PHONES: (process.env.SUPER_ADMIN_PHONES || '')
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean),
+  // Authority Zone phone allowlist. Strictly capped at MAX_ADMINS (3) so no
+  // fourth phone can open an authority session. A longer env value is truncated
+  // with a loud warning rather than silently granting a fourth admin.
+  SUPER_ADMIN_PHONES: (() => {
+    const phones = (process.env.SUPER_ADMIN_PHONES || '')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (phones.length > 3) {
+      console.warn(
+        `[config] ADMIN_CAP_REACHED: SUPER_ADMIN_PHONES lists ${phones.length} numbers; ` +
+          'enforcing at most 3 admin phones (President, Secretary, one Executive Member).'
+      );
+      return phones.slice(0, 3);
+    }
+    return phones;
+  })(),
   // Password policy, enforced server-side in authController and mirrored by the
   // registration form so a member is never told about it only after submitting.
   PASSWORD: {
@@ -177,6 +190,10 @@ module.exports = {
   ],
   EXECUTIVE_ROLES: ['President', 'Secretary', 'Treasurer', 'Executive Member'],
   OFFICER_ROLES: ['President', 'Secretary'],
+  // Hard cap on top-level ADMIN/SUPER_ADMIN accounts: President, Secretary and
+  // exactly ONE designated Executive Member. No fourth account can be promoted.
+  MAX_ADMINS: 3,
+  ADMIN_EXECUTIVE_DESIGNATION: 'Executive Member',
   // Main Executive Committee designations ("users.designation").
   DESIGNATION_ROLES: [
     'President',
@@ -186,6 +203,7 @@ module.exports = {
     'Treasurer',
     'Librarian',
     'Executive Committee Member',
+    'Executive Member',
   ],
   EXECUTIVE_COMMITTEE: 'Executive Committee',
   // Executive officers granted module access (overview, approval workflows and
@@ -198,53 +216,71 @@ module.exports = {
   // (and the per-route gates), so it never reaches approvals, accounts,
   // settings or the committee.
   //
-  // NOTE: this list no longer auto-grants the ADMIN role. Top-level ADMIN is
-  // restricted to ADMIN_DESIGNATIONS below plus the single authorized Executive
-  // Committee Member (see services/roleService.js).
+  // NOTE: this list does NOT auto-grant the ADMIN role. Top-level ADMIN is
+  // restricted to the 3 official slots below (President, Secretary, one
+  // designated Executive Member); Treasurer owns accounts/vouchers only
+  // (see services/roleService.js).
   EXEC_ACCESS: [
     'President',
     'Vice President',
     'Secretary',
     'Joint Secretary',
     'Executive Committee Member',
+    'Executive Member',
     'Librarian',
   ],
-  // Designations that carry top-level ADMIN authority on their own.
+  // Designations that carry top-level ADMIN authority within the 3 admin slots.
+  // 'Executive Member' is deliberately NOT here: only the single ALC-003
+  // executive slot receives ADMIN (see services/roleService.js), and Treasurer
+  // is never an admin role.
   ADMIN_DESIGNATIONS: ['President', 'Secretary'],
-  // Members who carry top-level ADMIN authority by membership ID, regardless of
-  // any committee designation. This is the authoritative admin allowlist:
-  // together with ADMIN_DESIGNATIONS it is the ONLY way an account becomes an
-  // admin. Everyone else (Vice President, Joint Secretary, other Executive
-  // Committee Members, general members) keeps their module access but never the
-  // ADMIN role or badge. Override with a comma-separated ADMIN_MEMBER_IDS.
-  ADMIN_MEMBER_IDS: (process.env.ADMIN_MEMBER_IDS || 'ALC-001,ALC-002,ALC-003')
-    .split(',')
-    .map((s) => s.trim().toUpperCase())
-    .filter(Boolean),
+  // Authoritative 3-slot admin allowlist: ALC-001 (President), ALC-002
+  // (Secretary), ALC-003 (single Executive Member admin slot). Together with
+  // ADMIN_DESIGNATIONS this is the ONLY path to ADMIN. Fails loudly if more
+  // than 3 IDs are configured. Everyone else (Vice President, Joint Secretary,
+  // Treasurer, Librarian, other Executive Committee Members, general members)
+  // keeps their module access but never the ADMIN role or badge.
+  ADMIN_MEMBER_IDS: (() => {
+    const ids = Array.from(
+      new Set(
+        (process.env.ADMIN_MEMBER_IDS || 'ALC-001,ALC-002,ALC-003')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+    if (ids.length > 3) {
+      throw new Error(
+        `ADMIN_CAP_REACHED: ADMIN_MEMBER_IDS may contain at most 3 IDs (got ${ids.length}). ` +
+          'Use ALC-001 (President), ALC-002 (Secretary), ALC-003 (Executive Member).'
+      );
+    }
+    return ids;
+  })(),
   // Which Authority Dashboard modules each designation may open. An authority
   // account with NO designation keeps full access (legacy default), so the
   // frontend treats it as "all modules" and the API gate as wide open.
   MODULE_PERMISSIONS: {
-    approvals: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    members: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
+    approvals: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    members: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
     committee: ['President', 'Secretary'],
     catalog: ['Librarian'],
     issues: ['Librarian'],
-    programs: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    programRegistration: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Librarian'],
-    upcomingEvents: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    bookRequests: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    polls: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
+    programs: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    programRegistration: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member', 'Librarian'],
+    upcomingEvents: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    bookRequests: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    polls: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
     accounts: ['Treasurer'],
     vouchers: ['Treasurer'],
-    communityService: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    gallery: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    vanitha: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    bala: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    yuvatha: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
-    assets: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
+    communityService: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    gallery: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    vanitha: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    bala: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    yuvatha: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
+    assets: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
     settings: ['President', 'Secretary'],
-    passwordResets: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member'],
+    passwordResets: ['President', 'Vice President', 'Secretary', 'Joint Secretary', 'Executive Committee Member', 'Executive Member'],
   },
   SECTIONS: ['Main', 'Vanitha Vedi', 'Bala Vedi', 'Yuvatha'],
   OFFICIABLE_SECTIONS: ['Vanitha Vedi', 'Bala Vedi', 'Yuvatha'],

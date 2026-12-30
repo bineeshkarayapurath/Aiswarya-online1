@@ -231,11 +231,26 @@ Run against Render's Atlas DB (from a local machine with `MONGO_URI` override, o
 `lowerPhone` (handling 91-/0-prefixed legacy rows) and converts any E11000 race into a clean
 409 instead of a raw duplicate-key 500.
 
+**Strict 3-admin cap (no fourth admin):** `config.MAX_ADMINS = 3`. The only admin slots are
+`ALC-001` (`designation: "President"`, role `ADMIN`), `ALC-002` (`designation: "Secretary"`, role
+`ADMIN`) and `ALC-003` (`designation: "Executive Member"`, role `ADMIN` — the single admin-eligible
+Executive Member slot). **Treasurer is NOT an admin role** (it owns accounts/vouchers only).
+`services/roleService.js` is the single source of truth: `designationGrantsAdmin()` checks the
+3-slot allowlist + exact designation, `assertAdminCap()` rejects a 4th `ADMIN`/`SUPER_ADMIN` or a
+second Executive Member admin with `409 ADMIN_CAP_REACHED` before any mutation, and
+`resyncDesignationRoles()` (startup + after designation updates) demotes any excess admin so a stale
+manual/`SUPER_ADMIN` row cannot persist. `POST /api/admin/set-role` is kept only to fail closed on
+manual promotion (`409 ADMIN_CAP_REACHED`, reason `MANUAL_PROMOTION_DISABLED`). Configuration is
+validated too: `ADMIN_MEMBER_IDS` with >3 IDs fails startup; `SUPER_ADMIN_PHONES` is capped to 3
+with a loud warning.
+
 **Bootstrap the first 3 admins:** `server/scripts/seedInitialAdmins.js` creates/updates
-`ALC-001` (President), `ALC-002` (Secretary), `ALC-003` (Treasurer) with `APPROVED` status,
+`ALC-001` (President), `ALC-002` (Secretary), `ALC-003` (Executive Member) with `APPROVED` status,
 `ADMIN` role (or `SUPER_ADMIN` if specified), hashed passwords, and `roleSource: 'designation'`.
-Provide the real officer phones and strong passwords through a JSON file (preferred — keeps
-passwords out of shell history) or `ADMIN_1_*` / `ADMIN_2_*` / `ADMIN_3_*` env vars:
+It fails loudly with `ADMIN_CAP_REACHED` on >3 admins, a duplicate Executive Member slot, a
+Treasurer admin, or extra existing admin accounts. Copy `server/scripts/admins.example.json`,
+fill in the real officer phones and strong passwords (preferred — keeps passwords out of shell
+history), or use `ADMIN_1_*` / `ADMIN_2_*` / `ADMIN_3_*` env vars:
 
 ```bash
 node server/scripts/seedInitialAdmins.js --file ./admins.json            # dry run + env check
@@ -245,14 +260,15 @@ node server/scripts/seedInitialAdmins.js --file ./admins.json --verify   # POST 
 
 Set the printed `SUPER_ADMIN_PHONES=<p1>,<p2>,<p3>` in Render → Environment and redeploy:
 `adminLogin` requires allowlisted phones for `ALC-002` / `ALC-003` (ALC-001 is also admitted via
-its membership ID). `ADMIN_MEMBER_IDS=ALC-001,ALC-002,ALC-003` (default) grants `ADMIN`.
+its membership ID). `ADMIN_MEMBER_IDS=ALC-001,ALC-002,ALC-003` (default) defines the 3 slots.
 
 **Alternative UI/API bootstrap (no script):** register the 3 officers via
 `POST /api/auth/register`, approve them in order via `POST /api/admin/requests/:id/approve`
 (with an admin bearer token — `nextMembershipId()` assigns `ALC-001`, `ALC-002`, `ALC-003`),
 then set designations via `POST /api/admin/committee/designation`
-(`{ membershipId: "ALC-001", designation: "President" }`, etc.), which calls
-`resyncDesignationRoles()`. Add their phones to `SUPER_ADMIN_PHONES` on Render and redeploy.
+(`ALC-001` → `President`, `ALC-002` → `Secretary`, `ALC-003` → `Executive Member`), which calls
+`resyncDesignationRoles()` and rejects any 4th admin or second Executive Member admin with
+`409 ADMIN_CAP_REACHED`. Add their phones to `SUPER_ADMIN_PHONES` on Render and redeploy.
 
 **Verification checklist:**
 

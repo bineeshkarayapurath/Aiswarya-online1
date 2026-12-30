@@ -143,6 +143,10 @@ async function run() {
     console.log('  distinct phone numbers:', summary.phones);
     console.log('  distinct membership IDs:', summary.membershipIds);
     console.log('  admin records (ALC-001/002/003):', summary.adminIds.join(', ') || '(none)');
+    console.log(
+      '  stored ADMIN/SUPER_ADMIN roles:',
+      (await User.countDocuments({ role: { $in: [config.ROLES.ADMIN, config.ROLES.SUPER_ADMIN] } }))
+    );
 
     const scopedCounts = {};
     for (const model of USER_SCOPED_MODELS) {
@@ -223,6 +227,11 @@ async function run() {
 
     if (remainingUsers || remainingLegacy) {
       throw new Error('Cleanup incomplete: user or legacy request documents still remain');
+    }
+    if (
+      await User.countDocuments({ role: { $in: [config.ROLES.ADMIN, config.ROLES.SUPER_ADMIN] } })
+    ) {
+      throw new Error('Cleanup incomplete: an ADMIN/SUPER_ADMIN account still remains');
     }
     console.log(
       '\nClean slate ready. Next: seed the first 3 admins with ' +

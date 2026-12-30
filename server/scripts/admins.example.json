@@ -1,0 +1,26 @@
+[
+  {
+    "phone": "98XXXXXX01",
+    "fullName": "President Name",
+    "dob": "1975-01-01",
+    "password": "REPLACE-WITH-A-UNIQUE-STRONG-PASSWORD-1",
+    "designation": "President",
+    "role": "ADMIN"
+  },
+  {
+    "phone": "98XXXXXX02",
+    "fullName": "Secretary Name",
+    "dob": "1980-01-01",
+    "password": "REPLACE-WITH-A-UNIQUE-STRONG-PASSWORD-2",
+    "designation": "Secretary",
+    "role": "ADMIN"
+  },
+  {
+    "phone": "98XXXXXX03",
+    "fullName": "Executive Member Name",
+    "dob": "1985-01-01",
+    "password": "REPLACE-WITH-A-UNIQUE-STRONG-PASSWORD-3",
+    "designation": "Executive Member",
+    "role": "ADMIN"
+  }
+]

@@ -76,7 +76,7 @@ test('seed input validation requires 3 distinct admins with strong passwords', (
   try {
     const admins = loadAdmins([]);
     assert.deepEqual(admins.map((a) => a.membershipId), ADMIN_IDS);
-    assert.deepEqual(admins.map((a) => a.designation), ['President', 'Secretary', 'Treasurer']);
+    assert.deepEqual(admins.map((a) => a.designation), ['President', 'Secretary', 'Executive Member']);
     assert.equal(canonicalPhone('+91 9888888888'), '9888888888');
     process.env.ADMIN_2_PHONE = process.env.ADMIN_1_PHONE;
     assert.throws(() => loadAdmins([]), /distinct/);

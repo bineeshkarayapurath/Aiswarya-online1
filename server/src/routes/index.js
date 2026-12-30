@@ -137,10 +137,16 @@ router.get(
   requireOfficerOrAdmin(EXEC_OFFICERS),
   admin.getUserById
 );
-// NOTE: the manual /admin/set-role endpoint has been removed. Top-level ADMIN
-// authority is now derived strictly from the membership-ID allowlist and the
-// President / Secretary designations (see services/roleService.js); there is no
-// longer any API path that can grant ADMIN to an arbitrary account.
+// Manual role changes fail closed with 409 ADMIN_CAP_REACHED. Top-level ADMIN
+// is capped at 3 accounts (ALC-001 President, ALC-002 Secretary, ALC-003
+// Executive Member) via the designation/slot rules in services/roleService.js;
+// there is no API path that can promote a fourth admin.
+router.post(
+  '/admin/set-role',
+  requireAuth,
+  requireOfficerOrAdmin(EXEC_OFFICERS),
+  admin.setRole
+);
 router.delete(
   '/admin/users/:id',
   requireAuth,

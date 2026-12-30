@@ -9,6 +9,9 @@ export const DESIGNATIONS = {
   TREASURER: 'Treasurer',
   LIBRARIAN: 'Librarian',
   EXECUTIVE_MEMBER: 'Executive Committee Member',
+  // The single admin-eligible Executive Member slot (ALC-003). Only that one
+  // account may hold ADMIN with this designation; Treasurer is not an admin.
+  ADMIN_EXECUTIVE_MEMBER: 'Executive Member',
 };
 
 export const DESIGNATION_ROLES = Object.values(DESIGNATIONS);
@@ -21,6 +24,7 @@ const EXEC_GROUP = [
   DESIGNATIONS.SECRETARY,
   DESIGNATIONS.JOINT_SECRETARY,
   DESIGNATIONS.EXECUTIVE_MEMBER,
+  DESIGNATIONS.ADMIN_EXECUTIVE_MEMBER,
 ];
 
 // Designations admitted to the Authority Zone. EXEC_GROUP plus the Librarian:

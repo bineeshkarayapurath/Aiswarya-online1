@@ -7,9 +7,27 @@ const Counter = require('../models/Counter');
 const PasswordResetRequest = require('../models/PasswordResetRequest');
 const { publicUrl } = require('../utils/storage');
 const { generateApplicationPdf, generateIdCardPdf } = require('../services/pdfService');
-const { effectiveRole, resyncDesignationRoles } = require('../services/roleService');
+const {
+  effectiveRole,
+  designationGrantsAdmin,
+  assertAdminCap,
+  AdminCapError,
+  resyncDesignationRoles,
+  membershipKey,
+  EXEC_ADMIN_SLOT_ID,
+} = require('../services/roleService');
 const { ensureMembershipId, nextMembershipId } = require('../services/membershipService');
 const publicCache = require('../services/publicCache');
+
+// Uniform 409 response for any attempt to exceed the 3-admin cap, so clients
+// can distinguish ADMIN_CAP_REACHED from generic validation errors.
+function sendAdminCapError(res, err) {
+  return res.status(err.status || 409).json({
+    code: err.code || 'ADMIN_CAP_REACHED',
+    reason: err.reason || 'MAX_ADMINS',
+    message: err.message,
+  });
+}
 
 exports.listRequests = async (req, res) => {
   try {
@@ -127,6 +145,17 @@ exports.approveRequest = async (req, res) => {
     user.status = config.STATUS.APPROVED;
     user.approvedBy = req.user.fullName;
     user.approvedAt = new Date();
+    // Hard 3-admin cap before any write: approving an applicant into an
+    // admin-eligible slot must never create a fourth admin.
+    try {
+      await assertAdminCap(
+        { ...user.toObject(), status: config.STATUS.APPROVED },
+        { excludeId: user._id }
+      );
+    } catch (err) {
+      if (err instanceof AdminCapError) return sendAdminCapError(res, err);
+      throw err;
+    }
     await user.save();
 
     // Generate PDFs (non-blocking but we await so API reports success)
@@ -369,6 +398,11 @@ exports.searchCommitteeMembers = async (req, res) => {
 
 // Assign / update a member's Executive Committee designation. An empty
 // designation resets the member to "General Member".
+//
+// Strict 3-admin cap: President, Secretary and exactly one "Executive Member"
+// admin slot (ALC-003). Any assignment that would create a fourth ADMIN or a
+// second Executive Member admin is rejected with 409 ADMIN_CAP_REACHED before
+// the document is mutated.
 exports.setDesignation = async (req, res) => {
   try {
     const { membershipId, designation } = req.body;
@@ -388,13 +422,41 @@ exports.setDesignation = async (req, res) => {
       return res.status(400).json({ message: 'Only approved members can hold committee designations' });
     }
 
+    // "Executive Member" is the single admin-eligible slot (ALC-003). Assigning
+    // it to any other member is rejected before mutation, so there can never be
+    // a second Executive Member admin.
+    if (
+      next === config.ADMIN_EXECUTIVE_DESIGNATION &&
+      membershipKey(user.membershipId) !== EXEC_ADMIN_SLOT_ID
+    ) {
+      return sendAdminCapError(
+        res,
+        new AdminCapError(
+          `ADMIN_CAP_REACHED: only "${config.ADMIN_EXECUTIVE_DESIGNATION}" slot ` +
+            `(${config.ADMIN_MEMBER_IDS[2] || 'ALC-003'}) may hold the Executive Member designation.`,
+          'EXECUTIVE_MEMBER_SLOT'
+        )
+      );
+    }
+
+    const candidate = { ...user.toObject(), designation: next };
+    try {
+      await assertAdminCap(candidate, {
+        excludeId: user._id,
+        wouldBeAdmin: designationGrantsAdmin(candidate),
+      });
+    } catch (err) {
+      if (err instanceof AdminCapError) return sendAdminCapError(res, err);
+      throw err;
+    }
+
     user.designation = next;
     user.designationUpdatedAt = next ? new Date() : null;
     await user.save();
 
     // Apply the role change immediately rather than waiting for the member's
     // next login / profile fetch, so the roster and dashboard stay in step. A
-    // full pass is required because the authorized Executive Committee Member is
+    // full pass is required because the authorized Executive Member slot is
     // positional: this change may promote or demote a different account.
     await resyncDesignationRoles();
 
@@ -411,6 +473,58 @@ exports.setDesignation = async (req, res) => {
       member: execMemberView(updated),
     });
   } catch (err) {
+    if (err instanceof AdminCapError) return sendAdminCapError(res, err);
+    return res.status(500).json({ message: err.message });
+  }
+};
+
+// Legacy manual role endpoint — kept ONLY to fail closed with a clear
+// ADMIN_CAP_REACHED error. Manual promotion to ADMIN / SUPER_ADMIN is disabled:
+// the 3 official slots (President, Secretary, one Executive Member) are the
+// sole path to admin authority, governed by setDesignation / seeding.
+exports.setRole = async (req, res) => {
+  try {
+    const { membershipId, role } = req.body || {};
+    const targetRole = String(role || '').trim().toUpperCase();
+    if (![config.ROLES.MEMBER, config.ROLES.ADMIN, config.ROLES.SUPER_ADMIN].includes(targetRole)) {
+      return res.status(400).json({ message: 'Invalid role' });
+    }
+    const id = membershipKey(membershipId);
+    if (!id) return res.status(400).json({ message: 'membershipId is required' });
+    const user = await User.findOne({
+      membershipId: { $in: [String(membershipId || '').trim().toUpperCase(), id] },
+    });
+    if (!user) return res.status(404).json({ message: `No member found with ID ${id}` });
+
+    if (targetRole === config.ROLES.ADMIN || targetRole === config.ROLES.SUPER_ADMIN) {
+      try {
+        await assertAdminCap({ ...user.toObject(), role: targetRole }, {
+          excludeId: user._id,
+          wouldBeAdmin: true,
+        });
+      } catch (err) {
+        if (err instanceof AdminCapError) return sendAdminCapError(res, err);
+        throw err;
+      }
+      return sendAdminCapError(
+        res,
+        new AdminCapError(
+          'ADMIN_CAP_REACHED: manual promotion to ADMIN/SUPER_ADMIN is disabled. ' +
+            'Admin authority is limited to President, Secretary and one Executive Member (ALC-001/002/003).',
+          'MANUAL_PROMOTION_DISABLED'
+        )
+      );
+    }
+
+    // Explicit demotion to MEMBER is allowed, and cannot create a fourth admin.
+    user.role = config.ROLES.MEMBER;
+    user.roleSource = 'manual';
+    await user.save();
+    await resyncDesignationRoles();
+    publicCache.invalidate('stats');
+    return res.json({ message: 'Role updated to MEMBER', member: execMemberView(user) });
+  } catch (err) {
+    if (err instanceof AdminCapError) return sendAdminCapError(res, err);
     return res.status(500).json({ message: err.message });
   }
 };

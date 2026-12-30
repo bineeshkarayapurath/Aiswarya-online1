@@ -102,16 +102,9 @@ const UserSchema = new mongoose.Schema(
   // for authority accounts ('' = general member / legacy full access).
   designation: {
     type: String,
-    enum: [
-      '',
-      'President',
-      'Vice President',
-      'Secretary',
-      'Joint Secretary',
-      'Treasurer',
-      'Librarian',
-      'Executive Committee Member',
-    ],
+    // Single source of truth in config (includes the single admin-eligible
+    // "Executive Member" slot alongside the other committee designations).
+    enum: ['', ...config.DESIGNATION_ROLES],
     default: '',
   },
   designationUpdatedAt: { type: Date },

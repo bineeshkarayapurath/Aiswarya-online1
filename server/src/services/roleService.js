@@ -1,28 +1,32 @@
 const config = require('../config/constants');
 const User = require('../models/User');
 
-// Top-level ADMIN authority is deliberately narrow and explicit. An account is
-// an admin if, and only if:
-//   1. its membership ID is listed in ADMIN_MEMBER_IDS (the ALC-001 / ALC-002 /
-//      ALC-003 allowlist), or
-//   2. it holds a designation in ADMIN_DESIGNATIONS (President / Secretary).
+// Top-level ADMIN authority is deliberately narrow and capped at exactly 3
+// accounts (config.MAX_ADMINS):
+//   1. ALC-001 — designation "President",  role ADMIN
+//   2. ALC-002 — designation "Secretary",  role ADMIN
+//   3. ALC-003 — designation "Executive Member", role ADMIN (the single
+//      admin-eligible Executive Member slot)
 //
-// Every other officer — Vice President, Joint Secretary, other Executive
-// Committee Members, Treasurer, Librarian — keeps the module access their
+// Treasurer is NOT an admin role (it owns accounts/vouchers only). Every other
+// officer — Vice President, Joint Secretary, Librarian, other Executive
+// Committee Members, general members — keeps the module access their
 // designation grants but is NEVER assigned the ADMIN role or badge. There is no
-// other path to ADMIN; the old manual set-role endpoint has been removed.
-// Older data and older deployments use both ALC-001 and ALC001. Compare the
-// compact form so either spelling grants the same authority.
+// manual promotion path; the old set-role endpoint now rejects ADMIN grants.
+// Older data and deployments use both ALC-001 and ALC001, so membership IDs are
+// compared in compact form.
 const membershipKey = (value) =>
   String(value || '')
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
 
+const MAX_ADMINS = config.MAX_ADMINS;
+const EXEC_ADMIN_DESIGNATION = config.ADMIN_EXECUTIVE_DESIGNATION;
 const ADMIN_MEMBER_IDS = new Set((config.ADMIN_MEMBER_IDS || []).map(membershipKey).filter(Boolean));
+const EXEC_ADMIN_SLOT_ID = membershipKey(config.ADMIN_MEMBER_IDS[2] || 'ALC-003');
 
-// Query variants for the resync below: both the configured spelling and its
-// compact form, so a stored ALC001 row is found even when env says ALC-001.
+// Query variants for resync: both the configured spelling and its compact form.
 const ADMIN_MEMBER_ID_VARIANTS = Array.from(
   new Set(
     (config.ADMIN_MEMBER_IDS || []).flatMap((id) => {
@@ -32,25 +36,103 @@ const ADMIN_MEMBER_ID_VARIANTS = Array.from(
   )
 ).filter(Boolean);
 
+class AdminCapError extends Error {
+  constructor(message, reason = 'MAX_ADMINS', status = 409) {
+    super(message);
+    this.name = 'AdminCapError';
+    this.code = 'ADMIN_CAP_REACHED';
+    this.reason = reason;
+    this.status = status;
+  }
+}
+
 function staticDesignationGrantsAdmin(designation) {
   return Boolean(designation) && config.ADMIN_DESIGNATIONS.includes(designation);
 }
 
-// True when the account's membership ID is on the admin allowlist. Requires an
-// APPROVED account: a pending applicant that happens to hold a listed ID (there
-// is none today, IDs are minted at approval) is not an admin yet.
+// True when the account's membership ID is one of the 3 admin slots. Requires
+// an APPROVED account: a pending applicant that happens to hold a listed ID is
+// not an admin yet.
 function memberIdGrantsAdmin(user) {
   if (!user || user.status !== config.STATUS.APPROVED) return false;
   const id = membershipKey(user.membershipId);
   return Boolean(id) && ADMIN_MEMBER_IDS.has(id);
 }
 
-// The single source of truth for "does this account hold administrative
-// authority". Pure and synchronous, so both the persistence helpers below and
-// the route middleware can use it without a query.
+// The single source of truth for "does this account qualify for admin authority
+// under the 3-slot rule?" Pure and synchronous, so both the persistence helpers
+// and the route middleware can use it without a query.
+//
+// Only ALC-001 (President), ALC-002 (Secretary) and ALC-003 (Executive Member)
+// qualify. A 4th member with a President/Secretary/Executive Member designation
+// does NOT qualify, and giving the Treasurer designation to ALC-003 revokes its
+// admin eligibility.
 function designationGrantsAdmin(user) {
   if (!user || user.status !== config.STATUS.APPROVED) return false;
-  return staticDesignationGrantsAdmin(user.designation) || memberIdGrantsAdmin(user);
+  const id = membershipKey(user.membershipId);
+  if (!id || !ADMIN_MEMBER_IDS.has(id)) return false;
+  const designation = String(user.designation || '').trim();
+  if (id === EXEC_ADMIN_SLOT_ID) return designation === EXEC_ADMIN_DESIGNATION;
+  return staticDesignationGrantsAdmin(designation);
+}
+
+// Load all accounts that currently hold (or qualify for) admin authority,
+// optionally excluding the account being edited. Stored ADMIN / SUPER_ADMIN
+// roles count toward the hard cap even if stale, so a legacy grant can never
+// become a fourth admin.
+async function findAdminAccounts(excludeId) {
+  const filter = {
+    ...(excludeId ? { _id: { $ne: excludeId } } : {}),
+    $or: [
+      { role: { $in: [config.ROLES.ADMIN, config.ROLES.SUPER_ADMIN] } },
+      { membershipId: { $in: ADMIN_MEMBER_ID_VARIANTS } },
+      { designation: { $in: [...config.ADMIN_DESIGNATIONS, EXEC_ADMIN_DESIGNATION] } },
+    ],
+  };
+  const candidates = await User.find(filter);
+  return candidates.filter(
+    (u) =>
+      u.role === config.ROLES.ADMIN ||
+      u.role === config.ROLES.SUPER_ADMIN ||
+      designationGrantsAdmin(u)
+  );
+}
+
+// Hard cap guard for every role/designation mutation. Rejects with
+// ADMIN_CAP_REACHED (409) before any document is changed:
+//   - a 4th ADMIN / SUPER_ADMIN account, or
+//   - a second Executive Member admin slot.
+// `wouldBeAdmin` is the intended post-change eligibility, so demotions are
+// always allowed.
+async function assertAdminCap(candidate, options = {}) {
+  const wouldBeAdmin =
+    options.wouldBeAdmin === undefined ? designationGrantsAdmin(candidate) : Boolean(options.wouldBeAdmin);
+  if (!wouldBeAdmin) return;
+
+  const others = await findAdminAccounts(options.excludeId || (candidate && candidate._id));
+  if (others.length >= MAX_ADMINS) {
+    throw new AdminCapError(
+      `ADMIN_CAP_REACHED: at most ${MAX_ADMINS} ADMIN/SUPER_ADMIN accounts are allowed ` +
+        '(President, Secretary, one Executive Member). Revoke an existing admin before promoting another.'
+    );
+  }
+
+  const candidateIsExec =
+    String((candidate && candidate.designation) || '').trim() === EXEC_ADMIN_DESIGNATION ||
+    membershipKey(candidate && candidate.membershipId) === EXEC_ADMIN_SLOT_ID;
+  if (
+    candidateIsExec &&
+    others.some(
+      (u) =>
+        String(u.designation || '').trim() === EXEC_ADMIN_DESIGNATION ||
+        membershipKey(u.membershipId) === EXEC_ADMIN_SLOT_ID
+    )
+  ) {
+    throw new AdminCapError(
+      `ADMIN_CAP_REACHED: only one "${EXEC_ADMIN_DESIGNATION}" may hold the ADMIN role.`,
+      'EXECUTIVE_MEMBER_SLOT'
+    );
+  }
 }
 
 // Mutates `user.role` to match the rule above. Returns true when it changed, so
@@ -71,7 +153,8 @@ function applyDesignationRole(user) {
   }
 
   // No longer qualifies. Revoke only auto-derived ADMINs; a hand-promoted
-  // account (roleSource 'manual') and any SUPER_ADMIN are left alone.
+  // account (roleSource 'manual') and any SUPER_ADMIN are left alone here —
+  // resyncDesignationRoles enforces the hard cap on those separately.
   if (user.role === config.ROLES.ADMIN && user.roleSource === 'designation') {
     user.role = config.ROLES.MEMBER;
     user.roleSource = 'manual';
@@ -82,26 +165,69 @@ function applyDesignationRole(user) {
 
 // Keep a single `user.role` in step with the rule. Persists only on an actual
 // transition, so calling this from a read path (getMe / myProfile) does not write
-// on every request.
+// on every request. Never promotes beyond the 3-admin cap.
 async function syncDesignationRole(user) {
   if (!user) return user;
+  if (!designationGrantsAdmin(user) || user.role !== config.ROLES.MEMBER) {
+    if (applyDesignationRole(user)) await user.save();
+    return user;
+  }
+  try {
+    await assertAdminCap(user);
+  } catch (err) {
+    if (err instanceof AdminCapError) return user;
+    throw err;
+  }
   if (applyDesignationRole(user)) await user.save();
   return user;
 }
 
-// Re-sync every account that could plausibly hold or lose admin authority.
-// Called after a designation or membership-ID change, and once at startup, so
-// the stored `role` is an exact match for the rule rather than a stale grant.
+// Re-sync every account that could plausibly hold or lose admin authority and
+// enforce the hard cap of 3. Called after a designation or membership-ID
+// change, and once at startup, so the stored `role` is an exact match for the
+// rule and no fourth ADMIN / SUPER_ADMIN can survive a stale write.
 async function resyncDesignationRoles() {
-  const candidates = await User.find({
-    $or: [
-      { roleSource: 'designation' },
-      { designation: { $in: config.EXEC_ACCESS } },
-      { membershipId: { $in: ADMIN_MEMBER_ID_VARIANTS } },
-    ],
-  });
-  for (const candidate of candidates) {
-    if (applyDesignationRole(candidate)) await candidate.save();
+  const users = await User.find({});
+  const eligible = users.filter((u) => designationGrantsAdmin(u));
+  // Priority: official ALC-001/002/003 slots in order, then existing stored
+  // ADMIN / SUPER_ADMIN accounts (creation order), then anything else. Existing
+  // authorities win ties so a restart never demotes a seeded primary admin.
+  const priority = (u) => {
+    const idx = (config.ADMIN_MEMBER_IDS || []).findIndex(
+      (id) => membershipKey(id) === membershipKey(u.membershipId)
+    );
+    if (idx !== -1) return idx;
+    if (u.role === config.ROLES.SUPER_ADMIN || u.role === config.ROLES.ADMIN) return 3;
+    return 4;
+  };
+  const keepIds = new Set(
+    eligible
+      .sort((a, b) => priority(a) - priority(b))
+      .slice(0, MAX_ADMINS)
+      .map((u) => String(u._id))
+  );
+
+  for (const user of users) {
+    const kept = keepIds.has(String(user._id));
+    if (kept) {
+      if (applyDesignationRole(user)) await user.save();
+      continue;
+    }
+    if (
+      user.role === config.ROLES.ADMIN ||
+      user.role === config.ROLES.SUPER_ADMIN
+    ) {
+      // Over the cap (or no longer eligible): demote even a manual/SUPER_ADMIN
+      // grant so a fourth admin can never persist.
+      console.warn(
+        `[roles] ADMIN_CAP_REACHED: demoting excess admin ${user.membershipId || user.phoneNumber || user._id}`
+      );
+      user.role = config.ROLES.MEMBER;
+      user.roleSource = 'manual';
+      await user.save();
+    } else if (applyDesignationRole(user)) {
+      await user.save();
+    }
   }
 }
 
@@ -129,14 +255,21 @@ const SUPER_ADMIN_PHONES = new Set((config.SUPER_ADMIN_PHONES || []).map(canonic
 function isCoreAdmin(user) {
   if (!user) return false;
   if (user.role === config.ROLES.SUPER_ADMIN) return true;
-  const id = String(user.membershipId || '').trim().toUpperCase();
-  if (id && ADMIN_MEMBER_IDS.has(id)) return true;
-  if (staticDesignationGrantsAdmin(String(user.designation || '').trim())) return true;
+  const id = membershipKey(user.membershipId);
+  if (designationGrantsAdmin(user)) return true;
   const phone = canonicalPhone(user.phoneNumber);
   return Boolean(phone) && SUPER_ADMIN_PHONES.has(phone);
 }
 
 module.exports = {
+  MAX_ADMINS,
+  EXEC_ADMIN_DESIGNATION,
+  EXEC_ADMIN_SLOT_ID,
+  ADMIN_MEMBER_IDS,
+  AdminCapError,
+  membershipKey,
+  assertAdminCap,
+  findAdminAccounts,
   designationGrantsAdmin,
   staticDesignationGrantsAdmin,
   memberIdGrantsAdmin,

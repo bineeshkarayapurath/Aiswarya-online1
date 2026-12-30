@@ -1,9 +1,16 @@
 /* eslint-disable no-console */
 // Bootstrap the first 3 admins (ALC-001, ALC-002, ALC-003) from a clean database.
 //
+// Strict 3-admin composition (config.MAX_ADMINS):
+//   1. ALC-001 — designation "President",      role ADMIN
+//   2. ALC-002 — designation "Secretary",      role ADMIN
+//   3. ALC-003 — designation "Executive Member", role ADMIN (the single
+//      admin-eligible Executive Member slot)
+// Treasurer is NOT an admin role. The script fails loudly on >3 admins or a
+// duplicate Executive Member admin slot (ADMIN_CAP_REACHED).
+//
 // Dry-run by default; --apply creates/updates the three records with APPROVED
-// status, sequential membership IDs, Executive Committee designations and
-// hashed passwords. Never prints passwords.
+// status, sequential membership IDs and hashed passwords. Never prints passwords.
 //
 // Provide the three real officer phones + passwords through environment
 // variables or a JSON file (preferred — keeps passwords out of shell history):
@@ -17,8 +24,8 @@
 //     "password": "a-long-unique-password", "designation": "President", "role": "ADMIN" },
 //   { "phone": "98XXXXXXXX", "fullName": "Secretary Name", "dob": "1975-01-01",
 //     "password": "another-long-password", "designation": "Secretary", "role": "ADMIN" },
-//   { "phone": "98XXXXXXXX", "fullName": "Treasurer Name", "dob": "1980-01-01",
-//     "password": "third-long-password", "designation": "Treasurer", "role": "ADMIN" }
+//   { "phone": "98XXXXXXXX", "fullName": "Executive Member Name", "dob": "1980-01-01",
+//     "password": "third-long-password", "designation": "Executive Member", "role": "ADMIN" }
 // ]
 //
 // Equivalent env vars: ADMIN_1_PHONE / _NAME / _DOB / _PASSWORD / _DESIGNATION /
@@ -41,10 +48,17 @@ const mongoose = require('mongoose');
 const config = require('../src/config/constants');
 const { maskMongoUri, assertMongoUri } = require('../src/config/db');
 const User = require('../src/models/User');
-const { resyncDesignationRoles, effectiveRole } = require('../src/services/roleService');
+const {
+  resyncDesignationRoles,
+  effectiveRole,
+  findAdminAccounts,
+  designationGrantsAdmin,
+  EXEC_ADMIN_DESIGNATION,
+  MAX_ADMINS,
+} = require('../src/services/roleService');
 
 const ADMIN_IDS = ['ALC-001', 'ALC-002', 'ALC-003'];
-const DEFAULT_DESIGNATIONS = ['President', 'Secretary', 'Treasurer'];
+const DEFAULT_DESIGNATIONS = ['President', 'Secretary', 'Executive Member'];
 
 function canonicalPhone(v) {
   let digits = String(v || '').replace(/\D/g, '');
@@ -80,7 +94,13 @@ function loadAdmins(argv) {
       };
     });
   }
-  if (!Array.isArray(raw) || raw.length !== 3) {
+  if (!Array.isArray(raw) || raw.length > MAX_ADMINS) {
+    throw new Error(
+      `ADMIN_CAP_REACHED: at most ${MAX_ADMINS} admins may be seeded ` +
+        '(ALC-001 President, ALC-002 Secretary, ALC-003 Executive Member)'
+    );
+  }
+  if (raw.length !== MAX_ADMINS) {
     throw new Error('Exactly 3 admins are required (ALC-001, ALC-002, ALC-003)');
   }
   const distinctPhones = new Set(raw.map((a) => canonicalPhone(a.phone || a.phoneNumber || a.identifier)));
@@ -88,7 +108,7 @@ function loadAdmins(argv) {
     throw new Error('The 3 admin phone numbers must be distinct');
   }
 
-  return raw.map((a, i) => {
+  const admins = raw.map((a, i) => {
     const phone = canonicalPhone(a.phone || a.phoneNumber || a.identifier);
     const password = String(a.password || '');
     const dob = a.dob || a.dateOfBirth;
@@ -126,6 +146,39 @@ function loadAdmins(argv) {
       role,
     };
   });
+  validateAdminComposition(admins);
+  return admins;
+}
+
+// Strict composition guard: President, Secretary and exactly ONE Executive
+// Member admin slot. Treasurer is never an admin role, and a second Executive
+// Member admin or >3 admins fails loudly with ADMIN_CAP_REACHED.
+function validateAdminComposition(admins) {
+  if (!Array.isArray(admins) || admins.length !== MAX_ADMINS) {
+    throw new Error(
+      `ADMIN_CAP_REACHED: exactly ${MAX_ADMINS} admin slots are allowed ` +
+        '(President, Secretary, one Executive Member)'
+    );
+  }
+  const designations = admins.map((a) => String(a.designation || '').trim());
+  const expected = ['President', 'Secretary', EXEC_ADMIN_DESIGNATION];
+  designations.forEach((d, i) => {
+    if (d !== expected[i]) {
+      throw new Error(
+        `ADMIN_CAP_REACHED: ${ADMIN_IDS[i]} must be "${expected[i]}"; got "${d || '(none)'}". ` +
+          'Treasurer is NOT an admin role, and only one Executive Member admin slot is allowed.'
+      );
+    }
+  });
+  if (designations.filter((d) => d === EXEC_ADMIN_DESIGNATION).length !== 1) {
+    throw new Error(
+      `ADMIN_CAP_REACHED: exactly one "${EXEC_ADMIN_DESIGNATION}" admin slot is allowed`
+    );
+  }
+  if (new Set(admins.map((a) => canonicalPhone(a.phone))).size !== MAX_ADMINS) {
+    throw new Error('ADMIN_CAP_REACHED: the 3 admin phone numbers must be distinct');
+  }
+  return true;
 }
 
 async function verifyLogins(admins, baseUrl) {
@@ -211,6 +264,17 @@ async function run() {
 
     try {
       console.log(`\nDatabase: ${mongoose.connection.db.databaseName} @ ${maskMongoUri(config.MONGO_URI)}`);
+      const targetKeys = new Set(admins.flatMap((a) => [compactId(a.membershipId), a.phone]));
+      const extraAdmins = (await findAdminAccounts()).filter(
+        (u) =>
+          ![compactId(u.membershipId), canonicalPhone(u.phoneNumber)].some((k) => targetKeys.has(k))
+      );
+      if (extraAdmins.length) {
+        throw new Error(
+          `ADMIN_CAP_REACHED: ${extraAdmins.length} existing admin account(s) outside the 3 official ` +
+            'slots were found. Run `node server/scripts/resetMembersAndAdmins.js --apply` before seeding.'
+        );
+      }
       for (const a of admins) {
         const byId = await User.findOne({
           membershipId: { $in: [a.membershipId, compactId(a.membershipId)] },
@@ -311,4 +375,11 @@ if (require.main === module) {
   });
 }
 
-module.exports = { canonicalPhone, compactId, loadAdmins, ADMIN_IDS, DEFAULT_DESIGNATIONS };
+module.exports = {
+  canonicalPhone,
+  compactId,
+  loadAdmins,
+  validateAdminComposition,
+  ADMIN_IDS,
+  DEFAULT_DESIGNATIONS,
+};

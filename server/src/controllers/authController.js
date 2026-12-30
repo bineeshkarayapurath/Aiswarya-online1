@@ -396,8 +396,9 @@ exports.setPassword = async (req, res) => {
 // secret. Access is therefore granted on either of two independent grounds:
 //
 //   1. the number is listed in SUPER_ADMIN_PHONES, or
-//   2. the account already holds ADMIN / SUPER_ADMIN (directly, or through an
-//      Executive Committee designation).
+//   2. the account already holds ADMIN / SUPER_ADMIN (directly, or through one
+//      of the 3 official slots: President, Secretary, or the single designated
+//      Executive Member).
 //
 // No account is auto-created here. The previous flow minted a throwaway record
 // for any officer number on first login, which was safe only because possession of
