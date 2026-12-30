@@ -1,5 +1,6 @@
 require('dotenv').config();
 const path = require('path');
+const { expectedClientDist } = require('../utils/clientDist');
 
 // Uploads must land in the same place no matter which directory the process was
 // started from. Absolute values are honoured as-is; a relative one (the default
@@ -52,6 +53,7 @@ const envOrigins = [process.env.CLIENT_URLS, process.env.CLIENT_URL]
   .filter(Boolean);
 
 module.exports = {
+  REPO_ROOT,
   NODE_ENV: process.env.NODE_ENV || 'development',
   PORT: process.env.PORT || 5000,
   CLIENT_URL: process.env.CLIENT_URL || 'http://localhost:5173',
@@ -105,20 +107,17 @@ module.exports = {
   // Resolving against the server package root instead makes the location
   // independent of where the process happens to be launched from.
   STORAGE_DIR: resolveStorageDir(process.env.STORAGE_DIR),
-  // Where the built client bundle lives, i.e. the directory containing the
-  // index.html that express.static serves and the SPA fallback falls back to.
+  // Where the built client bundle is expected, i.e. the directory containing
+  // the index.html that express.static serves and the SPA fallback falls back
+  // to. Defaults to <repo>/client/dist, anchored to this file's location rather
+  // than process.cwd(), so it does not depend on the directory the process was
+  // started from or on Render's Root Directory setting.
   //
-  // Defaults to <repo>/client/dist, which is what `npm run build` inside
-  // client/ produces, and is anchored to the repo root so it does not depend on
-  // the directory the process was started from (or on Render's Root Directory
-  // setting being server/ rather than the repo root).
-  //
-  // Override with CLIENT_DIST_DIR when a host's build step writes the bundle
-  // somewhere else - a CI job that publishes dist/ next to server/, or an
-  // artifact directory. The 404-everything symptom of a wrong path here is
-  // indistinguishable from "the custom domain is not mapped", so it is worth
-  // being able to correct from the dashboard instead of a redeploy of new code.
-  CLIENT_DIST_DIR: resolveAgainst(REPO_ROOT, process.env.CLIENT_DIST_DIR || 'client/dist'),
+  // server.js uses resolveClientDist() (see src/utils/clientDist.js) to check
+  // this path first and then a short fallback list before returning a 503.
+  // Override with CLIENT_DIST_DIR (absolute, or relative to the repo root) when
+  // a host's build step writes the bundle somewhere else.
+  CLIENT_DIST_DIR: expectedClientDist(process.env.CLIENT_DIST_DIR, REPO_ROOT),
 
   // Optional free hosting for uploaded images (ImgBB). When empty, uploads are
   // kept on the server's local storage and served via /uploads/.

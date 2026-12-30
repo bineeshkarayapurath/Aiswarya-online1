@@ -7,6 +7,7 @@ const helmet = require('helmet');
 const config = require('./src/config/constants');
 const connectDB = require('./src/config/db');
 const { resyncDesignationRoles } = require('./src/services/roleService');
+const { resolveClientDist } = require('./src/utils/clientDist');
 const apiRoutes = require('./src/routes/index');
 
 const app = express();
@@ -18,6 +19,12 @@ const app = express();
 const DEPLOY_COMMIT =
   process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || process.env.COMMIT_SHA || null;
 const STARTED_AT = new Date().toISOString();
+
+// Resolve the built SPA once at boot, anchored to the repo root (not cwd), with
+// a short fallback list for hosts whose build step runs in a nested directory.
+// Reported by /api/health as well, so `curl` can tell a missing client build
+// apart from a DNS / custom-domain problem in one request.
+const clientBuild = resolveClientDist({ repoRoot: config.REPO_ROOT });
 
 // Refuse to start a production server that is missing its security
 // configuration. Every one of these is fail-closed at request time as well;
@@ -188,6 +195,11 @@ app.get('/api/health', (req, res) => {
     regNo: config.CLUB.regNo,
     commit: DEPLOY_COMMIT,
     startedAt: STARTED_AT,
+    static: {
+      served: clientBuild.found,
+      dir: clientBuild.found ? clientBuild.dir : null,
+      expected: clientBuild.dir,
+    },
   });
 });
 
@@ -224,9 +236,10 @@ app.use('/api', (req, res) => {
 // if that host's build command runs the client build. A Render service that
 // installs and starts the API but never builds the client is the single most
 // common cause of "the custom domain 404s": the API answers /api/* perfectly
-// while every other path falls through to Express's bare "Cannot GET /".
-const clientDist = config.CLIENT_DIST_DIR;
-if (fs.existsSync(path.join(clientDist, 'index.html'))) {
+// while every other path returns the 503 diagnostic below.
+const { found: hasClientBuild, dir: clientDist, checked: clientDistChecked } = clientBuild;
+if (hasClientBuild) {
+  console.log(`[STATIC] Serving client build from ${clientDist}`);
   // Hashed filenames under /assets can be cached forever; index.html must not
   // be, or a browser keeps loading the previous build's asset names after a
   // redeploy.
@@ -257,10 +270,11 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
   // custom domain is not mapped to this service" and "this service has no
   // frontend" is visible to whoever is looking at a blank page.
   console.warn(
-    `[STATIC] No client build at ${clientDist} - only the API will respond, and ` +
-      'every other path returns 503. Build the client (npm --prefix client ci && ' +
-      'npm --prefix client run build), set Render\'s Root Directory to the repo ' +
-      'root so client/dist exists at startup, or point CLIENT_DIST_DIR at the ' +
+    `[STATIC] No client build found - checked ${clientDistChecked.join(', ')}; ` +
+      'only the API will respond, and every other path returns 503. ' +
+      'On Render use Root Directory = repo root, Build Command = ' +
+      '"npm --prefix client ci && npm --prefix client run build && npm --prefix server ci", ' +
+      'Start Command = "node server/server.js", or point CLIENT_DIST_DIR at the ' +
       'directory your build actually writes.'
   );
   app.get('*', (req, res, next) => {
@@ -271,11 +285,16 @@ if (fs.existsSync(path.join(clientDist, 'index.html'))) {
       .send(
         'The API is running but this server has no client build, so it cannot ' +
           'serve the web app.\n\n' +
-          `Expected it at: ${clientDist}\n\n` +
-          'Build the client and redeploy, or set CLIENT_DIST_DIR to the ' +
-          'directory your build writes to.\n' +
+          `Expected it at: ${clientDist}\n` +
+          `Checked: ${clientDistChecked.join(', ')}\n\n` +
+          'Topology A (one host serves client + API) — Render settings:\n' +
+          '  Root Directory: repo root (blank, or ".")\n' +
+          '  Build Command: npm --prefix client ci && npm --prefix client run build && npm --prefix server ci\n' +
+          '  Start Command: node server/server.js\n' +
+          'Then redeploy, or set CLIENT_DIST_DIR to the directory your build writes to.\n' +
           'If the frontend is meant to be served by another host (e.g. Vercel), ' +
-          'map the custom domain there instead of here.'
+          'map the custom domain there instead of here.\n\n' +
+          `Running commit: ${DEPLOY_COMMIT || 'unknown'} | started ${STARTED_AT}\n`
       );
   });
 }

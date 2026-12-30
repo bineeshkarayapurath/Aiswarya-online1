@@ -80,13 +80,19 @@ const ADMIN_GROUP = [DESIGNATIONS.PRESIDENT, DESIGNATIONS.SECRETARY];
 // member, Vice President or general member ever shows the ADMIN badge.
 export const ADMIN_MEMBER_IDS = ['ALC-001', 'ALC-002', 'ALC-003'];
 
+// Compact keys let ALC-001 and ALC001 compare equal on the client too.
+const ADMIN_MEMBER_ID_KEYS = ADMIN_MEMBER_IDS.map((id) => id.replace(/[^A-Z0-9]/g, ''));
+
 export function isDesignationAdmin(designation) {
   return Boolean(designation) && ADMIN_GROUP.includes(designation);
 }
 
 export function isMemberIdAdmin(member) {
-  const id = String(member?.membershipId || '').trim().toUpperCase();
-  return Boolean(id) && ADMIN_MEMBER_IDS.includes(id);
+  const id = String(member?.membershipId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  return Boolean(id) && ADMIN_MEMBER_ID_KEYS.includes(id);
 }
 
 // Does this account belong in the Authority Zone at all? The admin allowlist and

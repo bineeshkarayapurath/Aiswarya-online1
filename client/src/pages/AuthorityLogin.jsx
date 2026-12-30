@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { FaShieldAlt, FaMobileAlt, FaCalendarAlt, FaArrowLeft } from 'react-icons/fa';
 import api from '../api/client';
-import { normalizePhone } from '../lib/club';
+import { canonicalPhone } from '../lib/club';
 import { validatePassword, scorePassword, STRENGTH_LABELS, STRENGTH_TONES } from '../lib/password';
 import { useAuth } from '../context/AuthContext';
 import PasswordInput from '../components/PasswordInput';
@@ -42,7 +42,7 @@ export default function AuthorityLogin() {
 
   const login = async (e) => {
     e.preventDefault();
-    const p = normalizePhone(phone);
+    const p = canonicalPhone(phone);
     if (p.length !== 10) return toast.error('Enter the authorised officer phone number');
 
     // No password required on purpose. An officer appointed before password login
@@ -81,7 +81,7 @@ export default function AuthorityLogin() {
     setSaving(true);
     try {
       await api.post('/auth/set-password', {
-        identifier: normalizePhone(phone),
+        identifier: canonicalPhone(phone),
         password: newPassword,
         confirmPassword,
         dob,
@@ -218,11 +218,11 @@ export default function AuthorityLogin() {
                   <input
                     className="input"
                     inputMode="numeric"
-                    maxLength={10}
-                    placeholder="Registered officer number"
+                    maxLength={12}
+                    placeholder="98765 43210 or +91 98765 43210"
                     autoComplete="username"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 12))}
                   />
                 </div>
               </div>

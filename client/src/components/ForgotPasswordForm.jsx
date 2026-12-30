@@ -2,7 +2,7 @@ import { useState } from 'react';
 import toast from 'react-hot-toast';
 import { FaMobileAlt, FaIdCardAlt, FaKey, FaLock, FaArrowLeft } from 'react-icons/fa';
 import api from '../api/client';
-import { normalizePhone } from '../lib/club';
+import { canonicalPhone, normalizeMembershipId } from '../lib/club';
 import { validatePassword, scorePassword, STRENGTH_LABELS, STRENGTH_TONES } from '../lib/password';
 import PasswordInput from './PasswordInput';
 
@@ -37,8 +37,8 @@ export default function ForgotPasswordForm({ t, initialPhone = '', onBack, onAut
     setIdentityError('');
     setPasswordError('');
 
-    const normalizedPhone = normalizePhone(phone);
-    const normalizedMemberId = membershipId.trim().toUpperCase();
+    const normalizedPhone = canonicalPhone(phone);
+    const normalizedMemberId = normalizeMembershipId(membershipId);
     if (normalizedPhone.length !== 10) {
       const msg = t('passwordReset.invalidPhone');
       setIdentityError(msg);
@@ -254,11 +254,11 @@ export default function ForgotPasswordForm({ t, initialPhone = '', onBack, onAut
           <input
             className="input"
             inputMode="numeric"
-            maxLength={10}
-            placeholder="98765 43210"
+            maxLength={12}
+            placeholder="98765 43210 or +91 98765 43210"
             value={phone}
             onChange={(e) => {
-              setPhone(e.target.value.replace(/\D/g, '').slice(0, 10));
+              setPhone(e.target.value.replace(/\D/g, '').slice(0, 12));
               setIdentityError('');
             }}
           />

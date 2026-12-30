@@ -11,9 +11,26 @@ const User = require('../models/User');
 // Committee Members, Treasurer, Librarian — keeps the module access their
 // designation grants but is NEVER assigned the ADMIN role or badge. There is no
 // other path to ADMIN; the old manual set-role endpoint has been removed.
-const ADMIN_MEMBER_IDS = new Set(
-  (config.ADMIN_MEMBER_IDS || []).map((s) => String(s).trim().toUpperCase())
-);
+// Older data and older deployments use both ALC-001 and ALC001. Compare the
+// compact form so either spelling grants the same authority.
+const membershipKey = (value) =>
+  String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+
+const ADMIN_MEMBER_IDS = new Set((config.ADMIN_MEMBER_IDS || []).map(membershipKey).filter(Boolean));
+
+// Query variants for the resync below: both the configured spelling and its
+// compact form, so a stored ALC001 row is found even when env says ALC-001.
+const ADMIN_MEMBER_ID_VARIANTS = Array.from(
+  new Set(
+    (config.ADMIN_MEMBER_IDS || []).flatMap((id) => {
+      const raw = String(id).trim().toUpperCase();
+      return [raw, raw.replace(/[^A-Z0-9]/g, '')];
+    })
+  )
+).filter(Boolean);
 
 function staticDesignationGrantsAdmin(designation) {
   return Boolean(designation) && config.ADMIN_DESIGNATIONS.includes(designation);
@@ -24,7 +41,7 @@ function staticDesignationGrantsAdmin(designation) {
 // is none today, IDs are minted at approval) is not an admin yet.
 function memberIdGrantsAdmin(user) {
   if (!user || user.status !== config.STATUS.APPROVED) return false;
-  const id = String(user.membershipId || '').trim().toUpperCase();
+  const id = membershipKey(user.membershipId);
   return Boolean(id) && ADMIN_MEMBER_IDS.has(id);
 }
 
@@ -80,7 +97,7 @@ async function resyncDesignationRoles() {
     $or: [
       { roleSource: 'designation' },
       { designation: { $in: config.EXEC_ACCESS } },
-      { membershipId: { $in: config.ADMIN_MEMBER_IDS } },
+      { membershipId: { $in: ADMIN_MEMBER_ID_VARIANTS } },
     ],
   });
   for (const candidate of candidates) {

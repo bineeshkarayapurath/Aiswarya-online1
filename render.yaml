@@ -1,0 +1,45 @@
+# Render Blueprint — Topology A (single host serves the built client + API).
+#
+# shiragroups.online / www.aiswaryakuppakolly.online must be attached to THIS
+# Render service (Custom Domains), and no custom-domain CNAME may point at a
+# Vercel host or at *.onrender.com for Topology B. With Topology A the site is
+# same-origin: CLIENT_URLS needs no extra entry, and VITE_API_BASE_URL should be
+# left empty (/api).
+#
+# If you instead deploy Topology B (Vercel client + Render API), do NOT apply
+# this Blueprint: keep Root Directory = server/ on Render, set CLIENT_URLS on
+# Render to the exact Vercel/custom frontend origin(s), set VITE_API_BASE_URL on
+# Vercel to https://<api>.onrender.com/api, and attach the custom domain on
+# Vercel — never via a CNAME to *.onrender.com.
+
+services:
+  - type: web
+    name: aiswarya-library-club
+    runtime: node
+    # Root Directory: repo root (not server/, not client/). Render checks the
+    # repo out to /opt/render/project/src, so "src" in a log path is normal.
+    rootDir: .
+    buildCommand: npm --prefix client ci && npm --prefix client run build && npm --prefix server ci
+    startCommand: node server/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Set the following in the Render dashboard (sync: false = never overwrite
+      # an existing value on Blueprint sync). See server/.env.example.
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: FIELD_ENCRYPTION_KEY
+        sync: false
+      - key: SUPER_ADMIN_PHONES
+        sync: false
+      - key: PUBLIC_API_URL
+        sync: false
+      - key: IMG_BB_API_KEY
+        sync: false
+      # Optional: only needed if a host's build writes the SPA somewhere other
+      # than <repo>/client/dist.
+      # - key: CLIENT_DIST_DIR
+      #   value: client/dist

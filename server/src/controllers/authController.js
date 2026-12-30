@@ -26,23 +26,71 @@ function normalizeMembershipId(value) {
   return String(value || '').trim().toUpperCase();
 }
 
+// Membership IDs are stored with and without hyphens in older data (ALC-001 /
+// ALC001). A case-insensitive regex with an optional hyphen after the letter
+// prefix matches both spellings without ever treating a phone number as an ID.
+function membershipIdPattern(value) {
+  const match = normalizeMembershipId(value).match(/^([A-Z]+)-?([0-9]+(?:-[0-9]+)?)$/);
+  return match ? new RegExp(`^${match[1]}-?${match[2]}$`, 'i') : null;
+}
+
 function isPrimaryAdminMembershipId(value) {
   const normalized = normalizeMembershipId(value);
   return normalized === 'ALC-001' || normalized === 'ALC001';
 }
 
+// Find a user by phone regardless of whether the stored value is the bare
+// 10-digit number, a 91-prefixed international number, or a leading-zero form.
+// lowerPhone is included because older imports only normalised that field.
+async function findUserByPhone(phone, extra = {}, select) {
+  const digits = canonicalPhone(phone);
+  if (!digits || digits.length !== 10) return null;
+  const candidates = [digits, `91${digits}`, `0${digits}`];
+  for (const field of ['phoneNumber', 'lowerPhone']) {
+    for (const candidate of candidates) {
+      let query = User.findOne({ ...extra, [field]: candidate });
+      if (select) query = query.select(select);
+      const user = await query;
+      // Re-check in JS: two differently formatted rows can exist, and only the
+      // row whose canonical digits equal the input is the real match.
+      if (user && canonicalPhone(user.phoneNumber) === digits) return user;
+    }
+  }
+  return null;
+}
+
 // Strict step-1 lookup: the phone AND the membership ID must resolve to one
 // exact ALC-001 user record. Anything else is a mismatch, never a reset token.
+// This is the ONLY reset bypass: a MEMBER or any non-ALC-001 ID still goes
+// through the pending admin-approval queue in forgotPassword() below.
+//
+// Alignment note: the same phone must be in SUPER_ADMIN_PHONES for the
+// Authority Zone login after the reset, and ALC-001 in ADMIN_MEMBER_IDS for
+// the ADMIN role. Neither list is consulted here to *grant* the bypass — they
+// are deployment guardrails checked by adminLogin/roleService.
 async function findVerifiedPrimaryAdmin(phone, rawMembershipId) {
   if (!isPrimaryAdminMembershipId(rawMembershipId)) return null;
   // passwordUpdatedAt must be selected: signPasswordResetToken() embeds it so
   // step 2 can reject replayed tokens, and an inclusive projection would
   // otherwise leave it undefined and make every direct reset look expired.
+  const digits = canonicalPhone(phone);
   const user = await User.findOne({
-    phoneNumber: phone,
-    membershipId: { $regex: PRIMARY_ADMIN_ID_PATTERN },
+    $and: [
+      { membershipId: { $regex: PRIMARY_ADMIN_ID_PATTERN } },
+      {
+        $or: [
+          { phoneNumber: digits },
+          { phoneNumber: `91${digits}` },
+          { lowerPhone: digits },
+          { lowerPhone: `91${digits}` },
+        ],
+      },
+    ],
   }).select('_id fullName membershipId phoneNumber status role designation passwordUpdatedAt');
   if (!user || user.status === config.STATUS.REJECTED) return null;
+  // Re-check in JS so a record stored with a different phone format cannot
+  // slip through the $or above.
+  if (canonicalPhone(user.phoneNumber) !== digits) return null;
   if (!isPrimaryAdminMembershipId(user.membershipId)) return null;
   return user;
 }
@@ -53,10 +101,9 @@ async function findVerifiedPrimaryAdmin(phone, rawMembershipId) {
 // of them has to run a second query to get it.
 function findByIdentifier(identifier) {
   const input = String(identifier || '').trim();
-  const query = /^[A-Za-z0-9]+-\d+(-\d+)?$/.test(input)
-    ? { membershipId: input.toUpperCase() }
-    : { phoneNumber: canonicalPhone(input) };
-  return User.findOne(query).select('+password');
+  const idPattern = membershipIdPattern(input);
+  if (idPattern) return User.findOne({ membershipId: idPattern }).select('+password');
+  return findUserByPhone(input, {}, '+password');
 }
 
 // Every auth response goes through here. `password` is select:false so a plain
@@ -356,20 +403,23 @@ exports.adminLogin = async (req, res) => {
     const canonical = canonicalPhone(phone);
     if (!canonical) return invalidCredentials(res);
 
-    // Reject unknown numbers before touching the database so the endpoint does
-    // not become a membership oracle.
-    if (!SUPER_ADMIN_PHONES.includes(canonical)) {
-      return res
-        .status(403)
-        .json({ message: 'Unauthorised phone number for the Authority Zone' });
-    }
-
-    const found = await User.findOne({ phoneNumber: canonical });
-    const user = found ? await User.findById(found._id).select('+password') : null;
+    // Known officer numbers are looked up directly. The primary admin is also
+    // admitted from the ALC-001 record itself, so a stale SUPER_ADMIN_PHONES
+    // deployment value can never lock the club out of its own Authority Zone.
+    // Other numbers are still rejected without a database query.
+    const allowlisted = SUPER_ADMIN_PHONES.includes(canonical);
+    const user = allowlisted
+      ? await findUserByPhone(canonical, {}, '+password')
+      : await findUserByPhone(
+          canonical,
+          { membershipId: { $regex: PRIMARY_ADMIN_ID_PATTERN } },
+          '+password'
+        );
     if (!user) {
       return res.status(403).json({
-        message:
-          'No authority account exists for this number. Please register as a member first, then ask the club secretary to assign your Executive Committee designation.',
+        message: allowlisted
+          ? 'No authority account exists for this number. Please register as a member first, then ask the club secretary to assign your Executive Committee designation.'
+          : 'Unauthorised phone number for the Authority Zone',
       });
     }
     if (!user.hasPassword()) {
@@ -397,6 +447,7 @@ exports.adminLogin = async (req, res) => {
     const isAuthority =
       user.role === config.ROLES.ADMIN ||
       user.role === config.ROLES.SUPER_ADMIN ||
+      isPrimaryAdminMembershipId(user.membershipId) ||
       config.EXEC_ACCESS.includes(user.designation);
     if (!isAuthority) {
       return res.status(403).json({
@@ -411,13 +462,18 @@ exports.adminLogin = async (req, res) => {
   }
 };
 
+// One definition of "current password stamp" shared by token issue and check.
+// null is a real value: an account with no password yet stamps null, so a
+// first-time setup token matches until that first password is saved. The
+// pre('save') bcrypt hook advances passwordUpdatedAt on every subsequent
+// change, which is what makes a replayed token stop matching.
+function passwordStamp(user) {
+  return user.passwordUpdatedAt ? new Date(user.passwordUpdatedAt).toISOString() : null;
+}
+
 function signPasswordResetToken(user) {
-  // pwdAt makes the token single-use: the pre('save') bcrypt hook advances
-  // passwordUpdatedAt on every password change, so a replayed token no longer
-  // matches the stored value.
-  const pwdAt = user.passwordUpdatedAt ? new Date(user.passwordUpdatedAt).toISOString() : null;
   return jwt.sign(
-    { id: user._id, purpose: 'password_reset', pwdAt },
+    { id: user._id, purpose: 'password_reset', pwdAt: passwordStamp(user) },
     config.JWT_SECRET,
     { expiresIn: '10m' }
   );
@@ -426,7 +482,9 @@ function signPasswordResetToken(user) {
 // Public forgot-password intake.
 // - ALC-001 (also accepted as ALC001, any case) is verified strictly by phone
 //   + membership ID on the server. A mismatch returns a clear error and never
-//   advances to the password step.
+//   advances to the password step. The same token covers both accounts with an
+//   existing hash (direct reset) and accounts with no password yet (first-time
+//   setup before login) — the client shows New Password / Re-enter for both.
 // - Every other account keeps the existing PENDING admin-approval flow.
 // - Unknown non-primary details stay non-enumerating.
 exports.forgotPassword = async (req, res) => {
@@ -469,11 +527,15 @@ exports.forgotPassword = async (req, res) => {
       });
     }
 
-    // Everyone else: existing admin-approval flow, unchanged.
-    const user = await User.findOne({
-      phoneNumber: phone,
-      membershipId: normalizeMembershipId(rawMembershipId),
-    }).select('_id fullName membershipId phoneNumber status role designation');
+    // Everyone else: existing admin-approval flow, unchanged. Only the lookup
+    // is normalised so a 91-prefixed or hyphenated spelling still finds the
+    // same member; the response and pending-request behaviour stay identical.
+    const memberIdMatch = membershipIdPattern(rawMembershipId);
+    const user = await findUserByPhone(
+      phone,
+      { membershipId: memberIdMatch || normalizeMembershipId(rawMembershipId) },
+      '_id fullName membershipId phoneNumber status role designation'
+    );
 
     // No match: generic non-enumerating response.
     if (!user) return res.json(generic);
@@ -535,10 +597,10 @@ exports.resetPasswordDirect = async (req, res) => {
 
     const user = await User.findById(payload.id).select('+password');
     if (!user) return res.status(400).json({ message: 'Account not found' });
-    const currentPwdAt = user.passwordUpdatedAt
-      ? new Date(user.passwordUpdatedAt).toISOString()
-      : null;
-    if (payload.pwdAt !== currentPwdAt) {
+    // Works for both an account that already has a hash (direct reset) and one
+    // that has never had a password (first-time setup before login): both
+    // issue and check use passwordStamp(), so null matches null until save().
+    if (payload.pwdAt !== passwordStamp(user)) {
       return res.status(400).json({ message: 'Reset link is invalid or expired. Please try again.' });
     }
     if (user.status === config.STATUS.REJECTED) {

@@ -113,28 +113,40 @@ if nothing is configured the block is simply omitted.
 ## Deployment
 
 The API is a Node service that can also serve the built client, so there are two valid
-topologies. Pick one — mixing them is what produces a custom domain that 404s.
+topologies. Pick one — mixing them is what produces a custom domain that returns 503/404.
 
 **A. One host serves everything** (custom domain pointed at the API host).
 
 The custom domain must resolve to the API service, and that service must actually build the
 client. `client/dist` is gitignored, so it exists on the host only if the host's build
 command runs `npm --prefix client run build`. Until it does, `server.js` answers `/api/*`
-perfectly while every other path 404s — the API being healthy proves nothing about the
-frontend. Render settings:
+perfectly while every other path returns a `503` diagnostic — a healthy `/api/health`
+proves nothing about the frontend. Render settings (also captured in `render.yaml`):
 
-- Root Directory: the repo root (not `server/`)
+- Root Directory: **the repo root** (blank or `.`, not `server/` or `client/`)
 - Build Command: `npm --prefix client ci && npm --prefix client run build && npm --prefix server ci`
 - Start Command: `node server/server.js`
 
-The custom domain then works same-origin with no CORS involvement at all.
+Note that Render checks the repo out to `/opt/render/project/src`, so a log line naming
+`/opt/render/project/src/client/dist` is the **correct** repo-root path — the `src` there is
+Render's checkout directory, not a nested `src/` inside this repo. That warning means the
+client build was never produced (usually Root Directory was set to `server/` or the build
+command omitted the client build), not that the path is miscalculated. `CLIENT_DIST_DIR`
+resolves against the repo root anchored to `server/src/utils/clientDist.js` (not cwd), with a
+short fallback search for builds written under a different working directory; the 503 body
+and `[STATIC]` log line list every path checked. The custom domain then works same-origin
+with no CORS involvement at all.
 
-**B. Frontend on Vercel, API on Render** (the current setup).
+**B. Frontend on Vercel, API on Render** (the live setup for
+`www.aiswaryakuppakolly.online`, whose CNAME points at Vercel).
 
 The custom domain belongs on the **Vercel** project, not on Render. A `CNAME` pointing at
-`*.onrender.com` sends visitors to the API host, which has no frontend to serve them and
-returns `Cannot GET /`. Add the domain under Vercel → Settings → Domains instead; the
-client keeps calling the API cross-origin at `VITE_API_BASE_URL`.
+`*.onrender.com` sends visitors to the API host; if that Render service has no client build,
+it returns the `[STATIC]` 503 diagnostic. Add the domain under Vercel → Settings → Domains
+instead; the client keeps calling the API cross-origin at `VITE_API_BASE_URL`, and there
+must be **no custom-domain CNAME pointing to `*.onrender.com`**. Check the actual target
+with `nslookup -type=CNAME www.<domain>` / `dig CNAME <domain>` before changing Render
+settings — mixing the two topologies is what produces a domain that serves the wrong thing.
 
 Under topology B the API must allow the frontend's origin, or every response is discarded
 by the browser and the page renders empty:
@@ -143,24 +155,42 @@ by the browser and the page renders empty:
 CLIENT_URLS=https://www.example.com    # exact scheme+host+port, comma separated
 ```
 
-Matching is exact — there is no wildcard. A request whose `Origin` equals this server's own
-`Host` is treated as same-origin and allowed regardless, so topology A needs no
-configuration.
+Matching is exact — there is no wildcard. Built-in defaults already allow
+`https://www.aiswaryakuppakolly.online` and `https://aiswaryakuppakolly.online`; `CLIENT_URLS`
+only adds origins. A request whose `Origin` equals this server's own `Host` is treated as
+same-origin and allowed regardless, so topology A needs no configuration.
 
-**Diagnosing a 404 on a custom domain.** `curl -i https://<domain>/` and read the body:
+**Diagnosing a bad custom domain.** `curl -i https://<domain>/` and read the body, then
+`curl -s https://<domain>/api/health`:
 
 | Response | Meaning |
 | --- | --- |
-| `Cannot GET /` from Express | Request reached this server; it has no client build (topology B, or a missing build command) |
-| `503` + plain-text path | Deployed build of this code; the dist directory is missing — the text names the expected path |
+| `200` + `<!doctype html>` | Client build is being served (either topology) |
+| `503` + plain-text path list | Request reached this server; `client/dist` is missing — build the client or use topology B's Vercel domain |
+| `Cannot GET /` from Express | An older deployment of `server.js` predating the 503 diagnostic; same root cause |
 | Render/Cloudflare error page | The domain is not attached to this service at all |
 
-**The `content-security-policy: default-src 'none'` header on those error pages comes from
-Render's edge, not from this application.** No CSP header is set anywhere in this codebase,
-and one must not be added carelessly: the client loads Google Fonts and writes inline
-`style` attributes (framer-motion, jspdf), so a strict `style-src` without `'unsafe-inline'`
-breaks the UI. A CSP error in the console is nearly always a cross-origin response the
-browser rejected — check the CORS allowlist above first.
+**Content-Security-Policy.** `server.js` sets a CSP via `helmet` (the
+`content-security-policy: default-src 'none'` seen on Render/Cloudflare error pages comes
+from their edge, not from this app). The app's directives deliberately allow what the SPA
+needs: `script-src 'self'`, `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
+`font-src 'self' https://fonts.gstatic.com data:`, `img-src 'self' data: blob: https:`, and
+`connect-src 'self'` plus `CLIENT_URLS` / `PUBLIC_API_URL` for topology B. Google Fonts and
+inline `style` attributes (framer-motion, jspdf) work; do not tighten `style-src` or
+`font-src` without keeping those entries. A CSP error in the browser console is often a
+cross-origin response rejected for missing CORS headers — check the `CLIENT_URLS` allowlist
+above first.
+
+**Verification checklist (topology A):**
+
+```bash
+nslookup -type=CNAME www.<domain>               # Vercel target (B) or Render target (A)
+curl -i https://<domain>/                       # 200, text/html, <!doctype html>
+curl -i https://<domain>/api/health              # 200, "static":{"served":true,...}
+curl -I https://<domain>/assets/<asset>.js       # 200 (asset hash from dist/index.html)
+curl -i -H 'Origin: https://<domain>' \
+  https://<domain>/api/public/stats              # 200, same-origin (no CORS needed)
+```
 
 ## Development
 

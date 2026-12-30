@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { FaUserLock, FaIdCardAlt, FaMobileAlt, FaLock, FaCalendarAlt, FaArrowLeft } from 'react-icons/fa';
 import api from '../api/client';
-import { normalizePhone } from '../lib/club';
+import { canonicalPhone, normalizeMembershipId } from '../lib/club';
 import { validatePassword, scorePassword, STRENGTH_LABELS, STRENGTH_TONES } from '../lib/password';
 import { useAuth } from '../context/AuthContext';
 import { isAuthorityUser, dashboardPath } from '../lib/permissions';
@@ -52,12 +52,12 @@ export default function MemberLogin() {
   }
 
   const cleanIdentifier = () =>
-    isMemberId ? identifier.trim().toUpperCase() : normalizePhone(identifier);
+    isMemberId ? normalizeMembershipId(identifier) : canonicalPhone(identifier);
 
   const login = async (e) => {
     e.preventDefault();
     const id = cleanIdentifier();
-    if (!isMemberId && normalizePhone(identifier).length !== 10) {
+    if (!isMemberId && canonicalPhone(identifier).length !== 10) {
       return toast.error(t('passwordReset.invalidPhone'));
     }
     if (isMemberId && id.length < 8) return toast.error(t('passwordReset.invalidMemberId'));
@@ -84,7 +84,7 @@ export default function MemberLogin() {
     } catch (e) {
       const msg = e.response?.data?.message;
       if (e.response?.data?.pending) {
-        sessionStorage.setItem('al_pending_phone', normalizePhone(identifier));
+        sessionStorage.setItem('al_pending_phone', canonicalPhone(identifier));
         navigate('/pending');
       } else if (e.response?.status === 403 && msg) {
         toast.error(msg);
@@ -254,12 +254,13 @@ export default function MemberLogin() {
                   className="input"
                   placeholder={isMemberId ? 'e.g. ALC-001' : '98765 43210'}
                   inputMode={isMemberId ? 'text' : 'numeric'}
+                  maxLength={isMemberId ? 40 : 12}
                   autoCapitalize="none"
                   autoComplete="username"
                   value={identifier}
                   onChange={(e) =>
                     setIdentifier(
-                      isMemberId ? e.target.value : e.target.value.replace(/\D/g, '').slice(0, 10)
+                      isMemberId ? e.target.value : e.target.value.replace(/\D/g, '').slice(0, 12)
                     )
                   }
                 />
