@@ -1,26 +1,30 @@
-# Render Blueprint — Topology A (single host serves the built client + API).
+# Render Blueprint — Topology B (Vercel frontend + Render API).
 #
-# shiragroups.online / www.aiswaryakuppakolly.online must be attached to THIS
-# Render service (Custom Domains), and no custom-domain CNAME may point at a
-# Vercel host or at *.onrender.com for Topology B. With Topology A the site is
-# same-origin: CLIENT_URLS needs no extra entry, and VITE_API_BASE_URL should be
-# left empty (/api).
+# Render runs ONLY the backend from server/ (Root Directory = server). The
+# frontend is built and served by Vercel; attach the custom domain on Vercel,
+# never via a CNAME to *.onrender.com for this topology.
 #
-# If you instead deploy Topology B (Vercel client + Render API), do NOT apply
-# this Blueprint: keep Root Directory = server/ on Render, set CLIENT_URLS on
-# Render to the exact Vercel/custom frontend origin(s), set VITE_API_BASE_URL on
-# Vercel to https://<api>.onrender.com/api, and attach the custom domain on
-# Vercel — never via a CNAME to *.onrender.com.
+# On Render set (dashboard values, sync: false):
+#   MONGO_URI             Atlas SRV URI for the target database (never localhost)
+#   JWT_SECRET            strong random value
+#   FIELD_ENCRYPTION_KEY  stable strong random value
+#   SUPER_ADMIN_PHONES    3 comma-separated bare 10-digit admin phones
+#   CLIENT_URLS           exact Vercel/custom frontend origins, comma-separated
+#   PUBLIC_API_URL        this Render API URL, e.g. https://<api>.onrender.com
+#   IMG_BB_API_KEY        optional, durable image hosting for uploads
+#
+# On Vercel set:
+#   VITE_API_BASE_URL=https://<api>.onrender.com/api
 
 services:
   - type: web
     name: aiswarya-library-club
     runtime: node
-    # Root Directory: repo root (not server/, not client/). Render checks the
-    # repo out to /opt/render/project/src, so "src" in a log path is normal.
-    rootDir: .
-    buildCommand: npm --prefix client ci && npm --prefix client run build && npm --prefix server ci
-    startCommand: node server/server.js
+    # Root Directory: server/ (backend only). Render checks the repo out with
+    # this directory as the service root, so "src" in a log path is normal.
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: node server.js
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
@@ -37,11 +41,15 @@ services:
       # required for ALC-002 and ALC-003 to pass POST /api/auth/admin/login.
       - key: SUPER_ADMIN_PHONES
         sync: false
+      # Exact frontend origins allowed by CORS (scheme + host + port, no
+      # wildcards), e.g. https://aiswarya-online1.vercel.app,https://www.aiswaryakuppakolly.online.
+      # Built-in defaults already include localhost + the known club/Vercel origins;
+      # CLIENT_URLS ADDS exact origins, it never removes the defaults.
+      - key: CLIENT_URLS
+        sync: false
+      # Public base URL of THIS Render API (used for absolute image/PDF URLs).
+      # Must be the Render API origin (e.g. https://<api>.onrender.com), never localhost in production.
       - key: PUBLIC_API_URL
         sync: false
       - key: IMG_BB_API_KEY
         sync: false
-      # Optional: only needed if a host's build writes the SPA somewhere other
-      # than <repo>/client/dist.
-      # - key: CLIENT_DIST_DIR
-      #   value: client/dist
